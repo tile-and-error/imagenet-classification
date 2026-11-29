@@ -28,4 +28,7 @@ class RunContext:
     loss_composer: LossComposer
     metric_bindings: list[MetricBinding]
 
+    optimizer_builder: 
+    scheduler_builder:
+
     started_at: datetime

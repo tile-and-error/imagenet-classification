@@ -7,7 +7,7 @@ from typing import Self
 import torch
 
 from lwfm.core.config import ExperimentConfig
-from lwfm.core.graph import ExecutionGraph
+from lwfm.core.graph import ExecutionGraph, ModelNode
 from lwfm.data.factory import build_data_module
 from lwfm.evaluation.evaluator import Evaluator
 from lwfm.evaluation.factory import build_metric_bindings
@@ -20,10 +20,21 @@ from lwfm.results.events import RunEvent, RunStatus
 from lwfm.results.router import OutputRouter
 from lwfm.results.sinks import ConsoleSink, LocalFileSink, OutputSink
 from lwfm.training.trainer import Trainer
-
+from lwfm.data.modules import DataModule
+from lwfm.loss.losses import LossComposer
+from lwfm.evaluation.metrics import MetricBinding
+from functools import partial
 
 class Experiment:
-    def __init__(self, config: ExperimentConfig) -> None:
+    def __init__(self, 
+                 config: ExperimentConfig, 
+                 models: list[ModelNode],
+                 data_module: DataModule,
+                 loss_composer: LossComposer,
+                 metric_bindings: list[MetricBinding],
+                 optimizer: partial,
+                 scheduler: partial
+    ) -> None:
         self.config = config
 
         batch = {
@@ -32,7 +43,6 @@ class Experiment:
             "meta": {"sample_id": [f"s{i}" for i in range(8)]},
         }
 
-        models = [build_model(config.model)]
         pipeline = ExecutionGraph(models, preflight_sample=batch)
 
         time_utc = datetime.now(UTC)
@@ -42,7 +52,8 @@ class Experiment:
         output_name = (
             f"{time_utc.strftime('%Y-%m-%d_%H-%M-%S')}_{experiment_name}_{run_id}"
         )
-        output_dir = Path().cwd().parent / config.outputs["root"] / output_name
+        output_dir = Path().cwd().parent / config.outputs.root / output_name
+        routers = build_routers(config.outputs, output_dir)
 
         self.context = RunContext(
             experiment_name,
@@ -53,10 +64,12 @@ class Experiment:
             pipeline,
             build_trainer(config.training, config.device),
             Evaluator(),
-            OutputRouter(*build_routers(config.outputs, output_dir)),
-            build_data_module(config.data, config.seed),
-            build_loss_composer(config.losses),
-            build_metric_bindings(config.metrics),
+            OutputRouter(routers),
+            data_module,
+            loss_composer,
+            metric_bindings,
+            optimizer,
+            scheduler,
             time_utc,
         )
 
@@ -108,16 +121,16 @@ def build_trainer(config, device: str) -> Trainer:  # noqa: ANN001
     )
 
 
-def build_routers(outputs, file_dir: Path) -> list[OutputSink]:  # noqa: ANN001
-    sinks: list[OutputSink] = []
-    for sink in outputs["sinks"]:
-        if sink == "local":
-            sinks.append(LocalFileSink(file_dir))
-        elif sink == "console":
-            sinks.append(ConsoleSink())
+def build_routers(outputs, file_dir):
+    routers = []
+    for i in range(len(outputs["sinks"])):
+        if outputs["sinks"][i] == "local":
+            routers.append(LocalFileSink(file_dir))
+        elif outputs["sinks"][i] == "console":
+            routers.append(ConsoleSink())
         else:
             raise ValueError("Incorrect Router Type")
-    return sinks
+    return routers
 
 
 STAGE_TYPES = {"fit": FitStage, "evaluate": EvaluateStage, "benchmark": BenchmarkStage}

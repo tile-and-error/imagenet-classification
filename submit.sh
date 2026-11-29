@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # This is the Batch Compute script for DCS
-# Move this to DCS large /bc
+# Move this to DCS large /submit
 
 # run bc experiment.yaml cpu
 # OR
