@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-from lwfm.core.yaml import load_yaml_config
+from lwfm.core.yamlutil import load_yaml_config
 from lwfm.orchestration.experiment import Experiment
 
 

@@ -8,7 +8,6 @@ import torch
 
 from lwfm.core.graph import ExecutionGraph
 from lwfm.orchestration.runcontext import RunContext
-from lwfm.training.optimizer import build_optimizer, build_scheduler
 
 
 @dataclass
@@ -35,30 +34,24 @@ class FitStage(Stage):
         ctx.data_module.setup("fit")
         train_loader = ctx.data_module.train_dataloader()
         loss = ctx.loss_composer
-        optimizer = build_optimizer(
-            (p for p in graph.parameters() if p.requires_grad),
-            ctx.config.training["optimizer"],
+
+        optimizer = ctx.optimizer_builder(
+            (p for p in graph.parameters() if p.requires_grad)
         )
 
         extra_config = {}
 
-        if "scheduler" in ctx.config.training:
-            scheduler_config = ctx.config.training["scheduler"]
+        if ctx.config.training.scheduler is not None:
+            scheduler_config = ctx.config.training.scheduler
 
-            if "max_epochs" not in ctx.config.training:
-                raise ValueError("Max Epochs must be defined to use scheduler")
-            if "interval" not in scheduler_config:
-                raise ValueError("Scheduler Interval must be defined to use scheduler")
-
-            scheduler = build_scheduler(
-                scheduler_config,
+            scheduler = ctx.scheduler_builder(
                 optimizer,
-                ctx.config.training["max_epochs"],
-                len(train_loader),
+                ctx.config.training.max_epochs,
+                len(train_loader)
             )
 
             extra_config["scheduler"] = scheduler
-            extra_config["scheduler_interval"] = scheduler_config["interval"]
+            extra_config["scheduler_interval"] = scheduler_config.interval
 
         result = ctx.trainer.fit(
             graph,
@@ -77,7 +70,7 @@ class FitStage(Stage):
             optimizer,
             result.epochs_completed,
             result.global_step,
-            ctx.config.deployment["node"],
+            ctx.config.deployment.node,
         )
         # Record Output
         artefacts = {
