@@ -42,7 +42,7 @@ class DataConfig(StrictConfig):
 class LossConfig(StrictConfig):
     name: str
     type: str
-    input: list[str]
+    inputs: list[str]
     weight: float
 
 class MetricConfig(StrictConfig):

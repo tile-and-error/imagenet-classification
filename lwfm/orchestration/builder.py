@@ -1,10 +1,14 @@
 from typing import Any, Callable
 
 from lwfm.core.args import get_yaml_file
-from lwfm.core.yaml import load_yaml_config
+from lwfm.core.yamlutil import load_yaml_config
 from lwfm.core.graph import ModelNode
 from lwfm.core.config import *
 from lwfm.loss.losses import LossBinding, LossComposer
+from lwfm.data.modules import DataModule
+from lwfm.evaluation.metrics import MetricBinding
+from torchmetrics import Metric
+from lwfm.orchestration.experiment import Experiment
 
 import torch.nn as nn
 from torchvision.transforms import v2
@@ -48,7 +52,7 @@ class ExperimentBuilder:
             model = base_model
 
         model_node = ModelNode(
-            name=config.name,
+            name=config.node,
             module=model,
             inputs=config.inputs,
             outputs=config.outputs
@@ -78,7 +82,7 @@ class ExperimentBuilder:
 
         loss = mappings[config.type]()
 
-        return LossBinding(config.name, loss, config.input, config.weight)
+        return LossBinding(config.name, loss, config.inputs, config.weight)
 
     @staticmethod
     def build_loss_composer(mappings: dict[str, Callable[..., nn.Module]], config: list[LossConfig]) -> LossComposer:
@@ -87,17 +91,17 @@ class ExperimentBuilder:
         return LossComposer(loss_bindings)
 
     @staticmethod
-    def build_metric(mappings: dict[str, Callable[..., nn.Module]], config: MetricConfig) -> nn.Module:
+    def build_metric(mappings: dict[str, Callable[..., Metric]], config: MetricConfig) -> Metric:
         if config.type not in mappings:
             raise ValueError(f"Metric mapping not provided for {config.type}")
 
-        return mappings[config.type]()
+        return mappings[config.type](**config.kwargs)
 
     @staticmethod
-    def build_metric_bindings(mappings: dict[str, Callable[..., nn.Module]], config: list[MetricConfig]) -> list[MetricBinding]:
+    def build_metric_bindings(mappings: dict[str, Callable[..., Metric]], config: list[MetricConfig]) -> list[MetricBinding]:
         metric_bindings = [
             MetricBinding(
-                metric_config.name, ExperimentBuilder.build_metric(mappings, metric_config), metric_config.input
+                metric_config.name, ExperimentBuilder.build_metric(mappings, metric_config), metric_config.inputs
             )
             for metric_config in config
         ]
@@ -136,9 +140,11 @@ class ExperimentBuilder:
               loss_mappings,
               metric_mappings,
               optimizer_mappings,
-              scheduler_mappings
+              scheduler_mappings,
+              yaml_path=None
     ) -> Experiment:
-        yaml_path = get_yaml_file()
+        if yaml_path is None:
+            yaml_path = get_yaml_file()
         config = load_yaml_config(yaml_path)
 
         models = [cls.build_model(model_mappings, config.model)]
@@ -146,7 +152,10 @@ class ExperimentBuilder:
         loss_composer = cls.build_loss_composer(loss_mappings, config.losses)
         metric_bindings = cls.build_metric_bindings(metric_mappings, config.metrics)
         optimizer = partial(cls.build_optimizer, optimizer_mappings, config.training.optimizer)
-        scheduler = partial(cls.build_scheduler, scheduler_mappings, config.training.scheduler)
+        if config.training.scheduler is not None:
+            scheduler = partial(cls.build_scheduler, scheduler_mappings, config.training.scheduler)
+        else:
+            scheduler = None
 
         return Experiment(
             config,

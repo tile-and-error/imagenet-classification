@@ -8,7 +8,6 @@ import torch
 
 from lwfm.core.graph import ExecutionGraph
 from lwfm.orchestration.runcontext import RunContext
-from lwfm.training.optimizer import build_optimizer, build_scheduler
 
 
 @dataclass
@@ -35,10 +34,7 @@ class FitStage(Stage):
         ctx.data_module.setup("fit")
         train_loader = ctx.data_module.train_dataloader()
         loss = ctx.loss_composer
-        #optimizer = build_optimizer(
-        #    (p for p in graph.parameters() if p.requires_grad),
-        #    ctx.config.training["optimizer"],
-        #)
+
         optimizer = ctx.optimizer_builder(
             (p for p in graph.parameters() if p.requires_grad)
         )
@@ -48,12 +44,6 @@ class FitStage(Stage):
         if ctx.config.training.scheduler is not None:
             scheduler_config = ctx.config.training.scheduler
 
-            #scheduler = build_scheduler(
-            #    scheduler_config,
-            #    optimizer,
-            #    ctx.config.training["max_epochs"],
-            #    len(train_loader),
-            #)
             scheduler = ctx.scheduler_builder(
                 optimizer,
                 ctx.config.training.max_epochs,

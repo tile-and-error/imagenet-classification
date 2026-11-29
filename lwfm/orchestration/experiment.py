@@ -8,11 +8,7 @@ import torch
 
 from lwfm.core.config import ExperimentConfig
 from lwfm.core.graph import ExecutionGraph, ModelNode
-from lwfm.data.factory import build_data_module
 from lwfm.evaluation.evaluator import Evaluator
-from lwfm.evaluation.factory import build_metric_bindings
-from lwfm.loss.lossfactory import build_loss_composer
-from lwfm.models.factory import build_model
 from lwfm.orchestration.recipe import Recipe
 from lwfm.orchestration.runcontext import RunContext
 from lwfm.orchestration.stages import BenchmarkStage, EvaluateStage, FitStage, Stage
@@ -24,6 +20,7 @@ from lwfm.data.modules import DataModule
 from lwfm.loss.losses import LossComposer
 from lwfm.evaluation.metrics import MetricBinding
 from functools import partial
+from lwfm.core.config import OutputConfig, TrainingConfig, RecipeConfig
 
 class Experiment:
     def __init__(self, 
@@ -33,7 +30,7 @@ class Experiment:
                  loss_composer: LossComposer,
                  metric_bindings: list[MetricBinding],
                  optimizer: partial,
-                 scheduler: partial
+                 scheduler: partial | None = None
     ) -> None:
         self.config = config
 
@@ -64,7 +61,7 @@ class Experiment:
             pipeline,
             build_trainer(config.training, config.device),
             Evaluator(),
-            OutputRouter(routers),
+            OutputRouter(*routers),
             data_module,
             loss_composer,
             metric_bindings,
@@ -113,20 +110,20 @@ class Experiment:
             output_router.close()
 
 
-def build_trainer(config, device: str) -> Trainer:  # noqa: ANN001
+def build_trainer(config: TrainingConfig, device: str) -> Trainer:  # noqa: ANN001
     return Trainer(
         device=device,
-        max_epochs=config["max_epochs"],
-        max_steps=config["max_steps"],
+        max_epochs=config.max_epochs,
+        max_steps=config.max_steps,
     )
 
 
-def build_routers(outputs, file_dir):
+def build_routers(outputs: OutputConfig, file_dir) -> list[OutputSink]:
     routers = []
-    for i in range(len(outputs["sinks"])):
-        if outputs["sinks"][i] == "local":
+    for i in range(len(outputs.sinks)):
+        if outputs.sinks[i] == "local":
             routers.append(LocalFileSink(file_dir))
-        elif outputs["sinks"][i] == "console":
+        elif outputs.sinks[i] == "console":
             routers.append(ConsoleSink())
         else:
             raise ValueError("Incorrect Router Type")
@@ -137,12 +134,12 @@ STAGE_TYPES = {"fit": FitStage, "evaluate": EvaluateStage, "benchmark": Benchmar
 
 
 def build_stage(stage) -> Stage:  # noqa: ANN001
-    if stage["type"] not in STAGE_TYPES:
-        raise ValueError(f"Incorrect stage type {stage['type']}")
+    if stage.type not in STAGE_TYPES:
+        raise ValueError(f"Incorrect stage type {stage.type}")
     else:
-        return STAGE_TYPES[stage["type"]]()
+        return STAGE_TYPES[stage.type]()
 
 
-def build_recipe(recipe) -> Recipe:  # noqa: ANN001
-    stages = [build_stage(stage) for stage in recipe["stages"]]
+def build_recipe(recipe: RecipeConfig) -> Recipe:  # noqa: ANN001
+    stages = [build_stage(stage) for stage in recipe.stages]
     return Recipe(stages)

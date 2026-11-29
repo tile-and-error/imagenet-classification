@@ -10,7 +10,7 @@ from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossComposer
 from lwfm.results.router import OutputRouter
 from lwfm.training.trainer import Trainer
-
+from functools import partial
 
 @dataclass
 class RunContext:
@@ -28,7 +28,7 @@ class RunContext:
     loss_composer: LossComposer
     metric_bindings: list[MetricBinding]
 
-    optimizer_builder: 
-    scheduler_builder:
+    optimizer_builder: partial
+    scheduler_builder: partial | None
 
     started_at: datetime
