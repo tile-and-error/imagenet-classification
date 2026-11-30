@@ -1,7 +1,7 @@
 from collections.abc import Iterator, Mapping, Sequence
-from typing import overload
+from typing import Any, overload
 
-type HyperparameterValue = str | float
+type HyperparameterValue = Any
 type HyperparameterRow = dict[str, HyperparameterValue]
 type HyperparameterTable = Mapping[str, Sequence[HyperparameterValue]]
 
