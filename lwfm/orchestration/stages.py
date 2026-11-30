@@ -41,9 +41,12 @@ class FitStage(Stage):
 
         extra_config = {}
 
-        if ctx.config.training.scheduler is not None:
-            scheduler_config = ctx.config.training.scheduler
-
+        scheduler_config = ctx.config.training.scheduler
+        if scheduler_config is not None:
+            if ctx.scheduler_builder is None:
+                raise ValueError(
+                    "training.scheduler is set but no scheduler builder was given"
+                )
             scheduler = ctx.scheduler_builder(
                 optimizer, ctx.config.training.max_epochs, len(train_loader)
             )
