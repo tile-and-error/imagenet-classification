@@ -13,7 +13,7 @@ from lwfm.results.router import OutputRouter
 from lwfm.training.trainer import Trainer
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RunContext:
     experiment_name: str
     config: ExperimentConfig

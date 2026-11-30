@@ -8,7 +8,6 @@ from torch.optim.lr_scheduler import LRScheduler
 from torchmetrics import Metric
 from torchvision.transforms import v2
 
-from lwfm.core.args import get_yaml_file
 from lwfm.core.config import (
     DataConfig,
     LossConfig,
@@ -24,11 +23,12 @@ from lwfm.data.modules import DataModule
 from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.orchestration.experiment import Experiment
+from lwfm.orchestration.hyperparameters import HyperparameterTable
 
 
 class ExperimentBuilder:
     @staticmethod
-    def build_preprocessing(config: PreprocessingConfig) -> list[nn.Module]:
+    def _build_preprocessing(config: PreprocessingConfig) -> list[nn.Module]:
         preprocessing = []
 
         if config.resize is not None:
@@ -41,7 +41,7 @@ class ExperimentBuilder:
         return preprocessing
 
     @staticmethod
-    def build_model(
+    def _build_model(
         mappings: Mapping[str, Callable[..., nn.Module]], config: ModelConfig
     ) -> ModelNode:
         model_name = config.name
@@ -54,7 +54,7 @@ class ExperimentBuilder:
         preprocessing = config.preprocess
 
         if preprocessing is not None:
-            model_with_preprocessing = ExperimentBuilder.build_preprocessing(
+            model_with_preprocessing = ExperimentBuilder._build_preprocessing(
                 preprocessing
             ) + [base_model]
             model = nn.Sequential(*model_with_preprocessing)
@@ -68,7 +68,7 @@ class ExperimentBuilder:
         return model_node
 
     @staticmethod
-    def build_data_module(
+    def _build_data_module(
         mappings: Mapping[str, Callable[..., DataModule]], config: DataConfig, seed: int
     ) -> DataModule:
         if config.type not in mappings:
@@ -107,7 +107,7 @@ class ExperimentBuilder:
         return LossComposer(loss_bindings)
 
     @staticmethod
-    def build_metric(
+    def _build_metric(
         mappings: Mapping[str, Callable[..., Metric]], config: MetricConfig
     ) -> Metric:
         if config.type not in mappings:
@@ -116,13 +116,13 @@ class ExperimentBuilder:
         return mappings[config.type](**config.kwargs)
 
     @staticmethod
-    def build_metric_bindings(
+    def _build_metric_bindings(
         mappings: Mapping[str, Callable[..., Metric]], config: list[MetricConfig]
     ) -> list[MetricBinding]:
         metric_bindings = [
             MetricBinding(
                 metric_config.name,
-                ExperimentBuilder.build_metric(mappings, metric_config),
+                ExperimentBuilder._build_metric(mappings, metric_config),
                 metric_config.inputs,
             )
             for metric_config in config
@@ -131,7 +131,7 @@ class ExperimentBuilder:
         return metric_bindings
 
     @staticmethod
-    def build_optimizer(
+    def _build_optimizer(
         mappings: Mapping[str, Callable[..., Optimizer]],
         config: OptimizerConfig,
         parameters: Iterable[nn.Parameter],
@@ -144,7 +144,7 @@ class ExperimentBuilder:
         return optimizer
 
     @staticmethod
-    def build_scheduler(
+    def _build_scheduler(
         mappings: Mapping[str, Callable[..., LRScheduler]],
         config: SchedulerConfig,
         optimizer: Optimizer,
@@ -159,8 +159,11 @@ class ExperimentBuilder:
         return scheduler
 
     @classmethod
-    def build(
+    def build_from_yaml(
         cls,
+        yaml_path: Path,
+        *,
+        hyperparameters: HyperparameterTable,
         model_mappings: Mapping[str, Callable[..., nn.Module]],
         data_module_mappings: Mapping[str, Callable[..., DataModule]],
         preprocessing_mappings: Mapping[str, Callable[..., nn.Module]],
@@ -168,34 +171,32 @@ class ExperimentBuilder:
         metric_mappings: Mapping[str, Callable[..., Metric]],
         optimizer_mappings: Mapping[str, Callable[..., Optimizer]],
         scheduler_mappings: Mapping[str, Callable[..., LRScheduler]],
-        yaml_path: Path | None = None,
     ) -> Experiment:
-        if yaml_path is None:
-            yaml_path = get_yaml_file()
+        # TODO: do something with hyperparameters
         config = load_yaml_config(yaml_path)
 
-        models = [cls.build_model(model_mappings, config.model)]
-        data_module = cls.build_data_module(
+        models = [cls._build_model(model_mappings, config.model)]
+        data_module = cls._build_data_module(
             data_module_mappings, config.data, config.seed
         )
         loss_composer = cls.build_loss_composer(loss_mappings, config.losses)
-        metric_bindings = cls.build_metric_bindings(metric_mappings, config.metrics)
+        metric_bindings = cls._build_metric_bindings(metric_mappings, config.metrics)
         optimizer = partial(
-            cls.build_optimizer, optimizer_mappings, config.training.optimizer
+            cls._build_optimizer, optimizer_mappings, config.training.optimizer
         )
         if config.training.scheduler is not None:
             scheduler = partial(
-                cls.build_scheduler, scheduler_mappings, config.training.scheduler
+                cls._build_scheduler, scheduler_mappings, config.training.scheduler
             )
         else:
             scheduler = None
 
         return Experiment(
             config,
-            models,
-            data_module,
-            loss_composer,
-            metric_bindings,
-            optimizer,
-            scheduler,
+            models=models,
+            data_module=data_module,
+            loss_composer=loss_composer,
+            metric_bindings=metric_bindings,
+            optimizer=optimizer,
+            scheduler=scheduler,
         )

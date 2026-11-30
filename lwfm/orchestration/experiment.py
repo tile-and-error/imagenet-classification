@@ -31,6 +31,7 @@ class Experiment:
     def __init__(
         self,
         config: ExperimentConfig,
+        *,
         models: list[ModelNode],
         data_module: DataModule,
         loss_composer: LossComposer,
@@ -56,27 +57,27 @@ class Experiment:
             f"{time_utc.strftime('%Y-%m-%d_%H-%M-%S')}_{experiment_name}_{run_id}"
         )
         output_dir = Path().cwd().parent / config.outputs.root / output_name
-        routers = build_routers(config.outputs, output_dir)
+        routers = _build_routers(config.outputs, output_dir)
 
         self.context = RunContext(
-            experiment_name,
-            self.config,
-            run_id,
-            Path.cwd(),
-            output_dir,
-            pipeline,
-            build_trainer(config.training, config.device),
-            Evaluator(),
-            OutputRouter(*routers),
-            data_module,
-            loss_composer,
-            metric_bindings,
-            optimizer,
-            scheduler,
-            time_utc,
+            experiment_name=experiment_name,
+            config=self.config,
+            run_id=run_id,
+            run_dir=Path.cwd(),
+            output_dir=output_dir,
+            execution_graph=pipeline,
+            trainer=_build_trainer(config.training, config.device),
+            evaluator=Evaluator(),
+            output_router=OutputRouter(*routers),
+            data_module=data_module,
+            loss_composer=loss_composer,
+            metric_bindings=metric_bindings,
+            optimizer_builder=optimizer,
+            scheduler_builder=scheduler,
+            started_at=time_utc,
         )
 
-        self.recipe = build_recipe(config.recipe)
+        self.recipe = _build_recipe(config.recipe)
 
     def run(self) -> None:
         status: RunStatus = "failed"
@@ -116,7 +117,7 @@ class Experiment:
             output_router.close()
 
 
-def build_trainer(config: TrainingConfig, device: str) -> Trainer:  # noqa: ANN001
+def _build_trainer(config: TrainingConfig, device: str) -> Trainer:  # noqa: ANN001
     return Trainer(
         device=device,
         max_epochs=config.max_epochs,
@@ -124,7 +125,7 @@ def build_trainer(config: TrainingConfig, device: str) -> Trainer:  # noqa: ANN0
     )
 
 
-def build_routers(outputs: OutputConfig, file_dir: Path) -> list[OutputSink]:
+def _build_routers(outputs: OutputConfig, file_dir: Path) -> list[OutputSink]:
     routers = []
     for i in range(len(outputs.sinks)):
         if outputs.sinks[i] == "local":
@@ -139,13 +140,13 @@ def build_routers(outputs: OutputConfig, file_dir: Path) -> list[OutputSink]:
 STAGE_TYPES = {"fit": FitStage, "evaluate": EvaluateStage, "benchmark": BenchmarkStage}
 
 
-def build_stage(stage) -> Stage:  # noqa: ANN001
+def _build_stage(stage) -> Stage:  # noqa: ANN001
     if stage.type not in STAGE_TYPES:
         raise ValueError(f"Incorrect stage type {stage.type}")
     else:
         return STAGE_TYPES[stage.type]()
 
 
-def build_recipe(recipe: RecipeConfig) -> Recipe:  # noqa: ANN001
-    stages = [build_stage(stage) for stage in recipe.stages]
+def _build_recipe(recipe: RecipeConfig) -> Recipe:  # noqa: ANN001
+    stages = [_build_stage(stage) for stage in recipe.stages]
     return Recipe(stages)
