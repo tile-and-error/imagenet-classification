@@ -1,6 +1,7 @@
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from lwfm.core.types import Batch
 from lwfm.data.collate import classification_collate
 from lwfm.data.modules import DataModule
 
@@ -15,10 +16,10 @@ class FakeClassificationDataset(Dataset):
 
         self.labels = torch.randint(num_classes, (num_samples,), generator=generator)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.labels)
 
-    def __getitem__(self, index: int):
+    def __getitem__(self, index: int) -> Batch:
         return {
             "inputs": {"image": self.images[index]},
             "targets": {"class": self.labels[index]},
@@ -49,7 +50,7 @@ class FakeClassificationDataModule(DataModule):
         self.val_dataset = None
         self.test_dataset = None
 
-    def prepare_data(self):
+    def prepare_data(self) -> None:
         pass
 
     def setup(self, stage: str) -> None:
@@ -65,7 +66,7 @@ class FakeClassificationDataModule(DataModule):
                 self.seed + 2, self.num_val, self.num_classes, self.image_size
             )
 
-    def _loader(self, dataset: Dataset | None, shuffle: bool):
+    def _loader(self, dataset: Dataset | None, shuffle: bool) -> DataLoader:
         if dataset is None:
             raise RuntimeError("Call setup() before using a loader")
 
@@ -77,11 +78,11 @@ class FakeClassificationDataModule(DataModule):
             collate_fn=classification_collate,
         )
 
-    def train_dataloader(self):
+    def train_dataloader(self) -> DataLoader:
         return self._loader(self.train_dataset, shuffle=True)
 
-    def val_dataloader(self):
+    def val_dataloader(self) -> DataLoader:
         return self._loader(self.val_dataset, shuffle=False)
 
-    def test_dataloader(self):
+    def test_dataloader(self) -> DataLoader:
         return self._loader(self.test_dataset, shuffle=False)

@@ -1,24 +1,28 @@
 # Config loading
-from dataclasses import dataclass
-from typing import Any, Literal, Annotated, Union
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
 
 # Building Blocks
 class StrictConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+
 StrictInt = Annotated[int, Field(strict=True)]
 
 # Config Settings
+
 
 class NormalisationConfig(StrictConfig):
     mean: list[float]
     std: list[float]
 
+
 class PreprocessingConfig(BaseModel):
     resize: list[StrictInt] | None = None
     normalization: NormalisationConfig | None = None
+
 
 class ModelConfig(StrictConfig):
     node: str
@@ -30,6 +34,7 @@ class ModelConfig(StrictConfig):
     pretrained: bool
     preprocess: PreprocessingConfig | None = None
 
+
 class DataConfig(StrictConfig):
     type: str
     num_classes: StrictInt
@@ -39,11 +44,13 @@ class DataConfig(StrictConfig):
     batch_size: StrictInt
     num_workers: StrictInt
 
+
 class LossConfig(StrictConfig):
     name: str
     type: str
     inputs: list[str]
     weight: float
+
 
 class MetricConfig(StrictConfig):
     name: str
@@ -51,13 +58,16 @@ class MetricConfig(StrictConfig):
     inputs: list[str]
     kwargs: dict[str, Any]
 
+
 class OptimizerConfig(StrictConfig):
     name: str
     lr: float
 
+
 class SchedulerConfig(StrictConfig):
     name: str
     interval: str
+
 
 class TrainingConfig(StrictConfig):
     optimizer: OptimizerConfig
@@ -65,14 +75,17 @@ class TrainingConfig(StrictConfig):
     max_steps: StrictInt
     scheduler: SchedulerConfig | None = None
 
+
 class FitStage(StrictConfig):
     name: str
     type: Literal["fit"]
+
 
 class EvaluateStage(StrictConfig):
     name: str
     type: Literal["evaluate"]
     split: str
+
 
 class BenchmarkStage(StrictConfig):
     name: str
@@ -81,17 +94,20 @@ class BenchmarkStage(StrictConfig):
     repeats: StrictInt
     batch_size: StrictInt
 
+
 class OutputConfig(StrictConfig):
     root: str
     sinks: list[str]
 
+
 class DeploymentConfig(StrictConfig):
     node: str
 
+
 Stage = Annotated[
-    Union[FitStage, EvaluateStage, BenchmarkStage],
-    Field(discriminator="type")
+    FitStage | EvaluateStage | BenchmarkStage, Field(discriminator="type")
 ]
+
 
 class RecipeConfig(StrictConfig):
     stages: list[Stage]

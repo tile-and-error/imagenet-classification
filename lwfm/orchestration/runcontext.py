@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from lwfm.core.config import ExperimentConfig
@@ -10,7 +11,7 @@ from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossComposer
 from lwfm.results.router import OutputRouter
 from lwfm.training.trainer import Trainer
-from functools import partial
+
 
 @dataclass
 class RunContext:

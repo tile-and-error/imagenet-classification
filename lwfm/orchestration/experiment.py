@@ -1,14 +1,23 @@
 import random
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
 import torch
 
-from lwfm.core.config import ExperimentConfig
+from lwfm.core.config import (
+    ExperimentConfig,
+    OutputConfig,
+    RecipeConfig,
+    TrainingConfig,
+)
 from lwfm.core.graph import ExecutionGraph, ModelNode
+from lwfm.data.modules import DataModule
 from lwfm.evaluation.evaluator import Evaluator
+from lwfm.evaluation.metrics import MetricBinding
+from lwfm.loss.losses import LossComposer
 from lwfm.orchestration.recipe import Recipe
 from lwfm.orchestration.runcontext import RunContext
 from lwfm.orchestration.stages import BenchmarkStage, EvaluateStage, FitStage, Stage
@@ -16,21 +25,18 @@ from lwfm.results.events import RunEvent, RunStatus
 from lwfm.results.router import OutputRouter
 from lwfm.results.sinks import ConsoleSink, LocalFileSink, OutputSink
 from lwfm.training.trainer import Trainer
-from lwfm.data.modules import DataModule
-from lwfm.loss.losses import LossComposer
-from lwfm.evaluation.metrics import MetricBinding
-from functools import partial
-from lwfm.core.config import OutputConfig, TrainingConfig, RecipeConfig
+
 
 class Experiment:
-    def __init__(self, 
-                 config: ExperimentConfig, 
-                 models: list[ModelNode],
-                 data_module: DataModule,
-                 loss_composer: LossComposer,
-                 metric_bindings: list[MetricBinding],
-                 optimizer: partial,
-                 scheduler: partial | None = None
+    def __init__(
+        self,
+        config: ExperimentConfig,
+        models: list[ModelNode],
+        data_module: DataModule,
+        loss_composer: LossComposer,
+        metric_bindings: list[MetricBinding],
+        optimizer: partial,
+        scheduler: partial | None = None,
     ) -> None:
         self.config = config
 
@@ -118,7 +124,7 @@ def build_trainer(config: TrainingConfig, device: str) -> Trainer:  # noqa: ANN0
     )
 
 
-def build_routers(outputs: OutputConfig, file_dir) -> list[OutputSink]:
+def build_routers(outputs: OutputConfig, file_dir: Path) -> list[OutputSink]:
     routers = []
     for i in range(len(outputs.sinks)):
         if outputs.sinks[i] == "local":

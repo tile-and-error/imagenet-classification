@@ -36,7 +36,7 @@ class FitStage(Stage):
         loss = ctx.loss_composer
 
         optimizer = ctx.optimizer_builder(
-            (p for p in graph.parameters() if p.requires_grad)
+            p for p in graph.parameters() if p.requires_grad
         )
 
         extra_config = {}
@@ -45,9 +45,7 @@ class FitStage(Stage):
             scheduler_config = ctx.config.training.scheduler
 
             scheduler = ctx.scheduler_builder(
-                optimizer,
-                ctx.config.training.max_epochs,
-                len(train_loader)
+                optimizer, ctx.config.training.max_epochs, len(train_loader)
             )
 
             extra_config["scheduler"] = scheduler
