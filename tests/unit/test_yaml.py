@@ -1,4 +1,3 @@
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -6,67 +5,45 @@ import yaml
 
 from lwfm.core.yamlutil import load_yaml_config
 
-# Tests for the YAML Config
+REPO_ROOT = Path(__file__).parents[2]
+
+
+def write_yaml(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 # Load Valid YAML
 def test_valid_yaml() -> None:
-    yaml = "configs/experiments/smoke.yaml"
-    yaml_path = Path.cwd().parent / yaml
-
-    load_yaml_config(yaml_path)
+    load_yaml_config(REPO_ROOT / "configs/experiments/smoke.yaml")
 
 
 # Missing Config File
-def test_missing_config_file() -> None:
-    with pytest.raises(ValueError, match=r"empty YAML"):
-        load_yaml_config("")
+def test_missing_config_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        load_yaml_config(tmp_path / "missing.yaml")
 
 
 # Invalid YAML Syntax
-def test_invalid_yaml_1() -> None:
-    with (
-        pytest.raises(yaml.YAMLError),
-        tempfile.NamedTemporaryFile(mode="w+", suffix=".yaml", encoding="utf-8") as tmp,
-    ):
-        tmp.write("parent:\n\tchild:value")
-        load_yaml_config(tmp.name)
-
-
-def test_invalid_yaml_2() -> None:
-    with (
-        pytest.raises(yaml.YAMLError),
-        tempfile.NamedTemporaryFile(mode="w+", suffix=".yaml", encoding="utf-8") as tmp,
-    ):
-        tmp.write("parent:\n child: 1\n  child: 2")
-        load_yaml_config(tmp.name)
-
-
-def test_invalid_yaml_3() -> None:
-    with (
-        pytest.raises(yaml.YAMLError),
-        tempfile.NamedTemporaryFile(mode="w+", suffix=".yaml", encoding="utf-8") as tmp,
-    ):
-        tmp.write("message: error: test")
-        load_yaml_config(tmp.name)
-
-
-def test_invalid_yaml_4() -> None:
-    with (
-        pytest.raises(yaml.YAMLError),
-        tempfile.NamedTemporaryFile(mode="w+", suffix=".yaml", encoding="utf-8") as tmp,
-    ):
-        tmp.write("items: [1, 2")
-        load_yaml_config(tmp.name)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "parent:\n\tchild:value",  # tab indentation
+        "parent:\n child: 1\n  child: 2",  # inconsistent indentation
+        "message: error: test",  # nested mapping on one line
+        "items: [1, 2",  # unclosed flow sequence
+    ],
+)
+def test_invalid_yaml(tmp_path: Path, text: str) -> None:
+    with pytest.raises(yaml.YAMLError):
+        load_yaml_config(write_yaml(tmp_path, text))
 
 
 # Empty YAML
-def test_empty_yaml() -> None:
-    with (
-        pytest.raises(ValueError, match=r"empty YAML"),
-        tempfile.NamedTemporaryFile(mode="w+", suffix=".yaml", encoding="utf-8") as tmp,
-    ):
-        load_yaml_config(Path(tmp.name))
+def test_empty_yaml(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"empty YAML"):
+        load_yaml_config(write_yaml(tmp_path, ""))
 
 
 # Missing required top-level name
