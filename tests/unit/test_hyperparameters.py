@@ -135,7 +135,7 @@ def test_cartesian_shared_hyperparameter_names_raises() -> None:
             {"a": [1, 2, 3, 4], "b": ["sqrt", "log"]},
             {
                 "a": [1, 1, 2, 2, 3, 3, 4, 4],
-                "b": ["sqrt", "log", "sqrt", "log", "sqrt", "log", "sqrt", "log"],
+                "b": ["sqrt", "log"] * 4,
             },
         ),
         (
