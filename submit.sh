@@ -35,9 +35,9 @@ cp "$1" "$EXPERIMENT"
 python3.14 -m pip install pyyaml jinja2
 
 if [[ $# -eq 2 ]]; then
-    python3.14 "$LARGEPATH/lwfm/integrations/slurm/generate.py" dcs "$LARGEPATH" default "$DEVICE" "$USER" "$TIMESTAMP" "$EXPERIMENT"
+    python3.14 "$LARGEPATH/scripts/generate.py" dcs "$LARGEPATH" default "$DEVICE" "$USER" "$TIMESTAMP" "$EXPERIMENT"
 else
-    python3.14 "$LARGEPATH/lwfm/integrations/slurm/generate.py" dcs "$LARGEPATH" custom "$DEVICE" "$USER" "$TIMESTAMP" "$SETUP"
+    python3.14 "$LARGEPATH/scripts/generate.py" dcs "$LARGEPATH" custom "$DEVICE" "$USER" "$TIMESTAMP" "$SETUP"
 fi
 
 BATCHFILE="$LARGEPATH/configs/slurmjobs/${USER}_${TIMESTAMP}.sbatch"

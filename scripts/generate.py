@@ -1,3 +1,23 @@
+"""Render a SLURM sbatch file from a Jinja template.
+
+Usage:
+    python scripts/generate.py SYSTEM LARGEPATH MODE DEVICE USER TIMESTAMP FILE
+
+    SYSTEM     cluster prefix of the template and defaults files, e.g. dcs
+    LARGEPATH  repo root on the cluster
+    MODE       default: FILE is the experiment YAML; job settings come from
+                 lwfm/integrations/slurm/defaults/<SYSTEM>_<DEVICE>.yaml
+               custom: FILE is a YAML of job settings (id, partition, ...)
+    DEVICE     cpu, cpu_multi, gpu, gecko, eagle or falcon
+
+Example:
+    python scripts/generate.py dcs /large default gecko alice 20261130-120000 \\
+        /large/configs/experiments/alice/smoke.yaml
+
+    writes /large/configs/slurmjobs/alice_20261130-120000.sbatch from
+    templates/dcs_gpu.j2 with the settings in defaults/dcs_gecko.yaml.
+"""
+
 import sys
 from pathlib import Path
 
@@ -16,32 +36,32 @@ NAME_MAP = {
 
 # Get Jinja Templates
 largepath = sys.argv[2]
-template_path = largepath + "/lwfm/integrations/slurm/templates/"
+slurm_path = Path(largepath) / "lwfm/integrations/slurm"
+template_path = slurm_path / "templates"
 env = Environment(
     loader=FileSystemLoader(template_path), autoescape=select_autoescape()
 )
 
 # Load script arguments
 system = sys.argv[1]
-type = sys.argv[3]
-template_name = sys.argv[4]  # "cpu"
+mode = sys.argv[3]  # "default" or "custom"
+device = sys.argv[4]  # "cpu"
 
 username = sys.argv[5]
 timestamp = sys.argv[6]
 
-if template_name not in NAME_MAP:
-    raise ValueError("Not a valid template")
+if device not in NAME_MAP:
+    raise ValueError(f"Not a valid device: {device}")
 
-# Get Template
-template_name = f"{system}{NAME_MAP[template_name]}.j2"
-template = env.get_template(template_name)
+# Get Template, e.g. dcs_gpu.j2 for gecko
+template = env.get_template(f"{system}_{NAME_MAP[device]}.j2")
 
-if type == "default":
+if mode == "default":
     # Use a default template
     experiment_file = sys.argv[7]
 
-    yaml_file_name = f"defaults/{template_name[:-3]}.yaml"
-    yaml_file = Path(__file__).resolve().parent / yaml_file_name
+    # Per-device defaults, e.g. dcs_gecko.yaml
+    yaml_file = slurm_path / f"defaults/{system}_{device}.yaml"
     yaml_text = yaml_file.read_text(encoding="utf-8")
     context_data = yaml.safe_load(yaml_text) or {}
 
