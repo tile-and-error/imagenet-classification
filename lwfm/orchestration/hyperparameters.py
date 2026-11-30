@@ -1,9 +1,12 @@
 from collections.abc import Iterator, Mapping, Sequence
 from typing import overload
 
+type HyperparameterName = str
 type HyperparameterValue = str | float
 type HyperparameterRow = dict[str, HyperparameterValue]
-type HyperparameterTable = Mapping[str, Sequence[HyperparameterValue]]
+type HyperparameterColumn = Sequence[HyperparameterValue]
+type HyperparameterTable = Mapping[str, HyperparameterColumn]
+type NamedHyperparameterColumn = tuple[HyperparameterName, HyperparameterColumn]
 
 
 class HyperParameters:

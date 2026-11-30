@@ -1,6 +1,7 @@
 import pytest
 
 from lwfm.orchestration.hyperparameters import HyperParameters, HyperparameterTable
+from lwfm.util.hyperparameters import cartesian, grid, hstack, vstack
 
 TABLE: HyperparameterTable = {
     "lr": [0.1, 0.01, 0.001],
@@ -55,3 +56,49 @@ def test_empty_tables_have_no_rows(table: HyperparameterTable) -> None:
 def test_uneven_columns_raise(table: HyperparameterTable) -> None:
     with pytest.raises(ValueError, match="differing lengths"):
         HyperParameters(table)
+
+
+def test_concat() -> None:
+    pass
+
+
+def test_hstack() -> None:
+    pytest.fail()
+
+
+def test_hstack_differing_rows_raises() -> None:
+    pytest.fail()
+
+
+def test_vstack() -> None:
+    pytest.fail()
+
+
+def test_vstack_differing_columns_raises() -> None:
+    pytest.fail()
+
+
+@pytest.mark.parametrize(
+    "tables,expected",
+    [
+        (
+            [{"a": [1, 2, 3, 4]}, {"b": ["sqrt", "log"]}],
+            {
+                "a": [1, 1, 2, 2, 3, 3, 4, 4],
+                "b": ["sqrt", "log", "sqrt", "log", "sqrt", "log", "sqrt", "log"],
+            },
+        ),
+        (
+            [{"a": [1, 2, 3, 4]}, {"b": ["sqrt", "log"]}, {"c": ['f', 'g', 'h']}],
+            {
+                "a": [1] * 6 + [2] * 6 + [3] * 6 + [4] * 6,
+                "b": (["sqrt"] * 3 + ["log"] * 3) * 4,
+                "c": ['f', 'g', 'h'] * 8,
+            },
+        )
+    ],
+)
+def test_cartesian(
+    tables: list[HyperparameterTable], expected: HyperparameterTable
+) -> None:
+    assert(cartesian(*tables) == expected)
