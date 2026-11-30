@@ -38,6 +38,8 @@ yaml_path = Path.cwd().parent / "configs/experiments/smoke.yaml"
 ## == END NOTEBOOK USE ONLY == ##
 
 with ExperimentBuilder.build(
+    yaml_path,
+    {},  # no hyperparameter table yet
     model_mappings,
     data_module_mappings,
     preprocessing_mappings,
@@ -45,6 +47,5 @@ with ExperimentBuilder.build(
     metric_mappings,
     optimizer_mappings,
     scheduler_mappings,
-    yaml_path=yaml_path,
 ) as experiment:
     experiment.run()

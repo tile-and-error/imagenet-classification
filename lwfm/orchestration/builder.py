@@ -8,7 +8,6 @@ from torch.optim.lr_scheduler import LRScheduler
 from torchmetrics import Metric
 from torchvision.transforms import v2
 
-from lwfm.core.args import get_yaml_file
 from lwfm.core.config import (
     DataConfig,
     LossConfig,
@@ -24,6 +23,7 @@ from lwfm.data.modules import DataModule
 from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.orchestration.experiment import Experiment
+from lwfm.orchestration.hyperparameters import HyperparameterTable
 
 
 class ExperimentBuilder:
@@ -161,6 +161,8 @@ class ExperimentBuilder:
     @classmethod
     def build(
         cls,
+        yaml_path: Path,
+        hyperparameters: HyperparameterTable,
         model_mappings: Mapping[str, Callable[..., nn.Module]],
         data_module_mappings: Mapping[str, Callable[..., DataModule]],
         preprocessing_mappings: Mapping[str, Callable[..., nn.Module]],
@@ -168,10 +170,8 @@ class ExperimentBuilder:
         metric_mappings: Mapping[str, Callable[..., Metric]],
         optimizer_mappings: Mapping[str, Callable[..., Optimizer]],
         scheduler_mappings: Mapping[str, Callable[..., LRScheduler]],
-        yaml_path: Path | None = None,
     ) -> Experiment:
-        if yaml_path is None:
-            yaml_path = get_yaml_file()
+        # TODO: do something with hyperparameters
         config = load_yaml_config(yaml_path)
 
         models = [cls.build_model(model_mappings, config.model)]
