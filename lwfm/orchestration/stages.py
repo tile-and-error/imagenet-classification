@@ -1,13 +1,14 @@
-import os
+import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 import torch
 
-from lwfm.core.graph import ExecutionGraph
 from lwfm.orchestration.runcontext import RunContext
+from lwfm.training.callbacks import ModelCheckpoint
+
+LAST_CHECKPOINT = "checkpoints/last.pt"  # written by ModelCheckpoint
 
 
 @dataclass
@@ -22,6 +23,12 @@ class Stage(ABC):
 
     @abstractmethod
     def execute(self, ctx: RunContext) -> StageResult: ...
+
+    def restore(self, ctx: RunContext) -> None:
+        """Instead of `execute`, when resuming a run that completed this stage:
+        leaves `ctx` as `execute` would have. Most stages change nothing later
+        stages use, so there is nothing to restore."""
+        return None
 
 
 class FitStage(Stage):
@@ -48,12 +55,17 @@ class FitStage(Stage):
                     "training.scheduler is set but no scheduler builder was given"
                 )
             scheduler = ctx.scheduler_builder(
-                optimizer, ctx.config.training.max_epochs, len(train_loader)
+                optimizer,
+                ctx.trainer.scheduler_steps(
+                    len(train_loader), scheduler_config.interval
+                ),
             )
 
             extra_config["scheduler"] = scheduler
             extra_config["scheduler_interval"] = scheduler_config.interval
 
+        # last.pt (and last_weights.pt) are saved even after a crash, for resuming
+        checkpoint = ModelCheckpoint(ctx.output_dir, node=ctx.config.deployment.node)
         result = ctx.trainer.fit(
             graph,
             train_loader,
@@ -62,21 +74,15 @@ class FitStage(Stage):
             val_loader=ctx.data_module.val_dataloader(),
             metrics=ctx.metric_bindings,
             output_sink=ctx.output_router,
+            callbacks=[checkpoint],
+            resume_from=(
+                None if ctx.resumed_from is None else ctx.resumed_from / LAST_CHECKPOINT
+            ),
             **extra_config,
         )
-        # Save Checkpoint
-        save_checkpoint(
-            ctx.output_dir,
-            graph,
-            optimizer,
-            result.epochs_completed,
-            result.global_step,
-            ctx.config.deployment.node,
-        )
-        # Record Output
         artefacts = {
-            "fit": str(ctx.output_dir / "artifacts/fit_last.pt"),
-            "model": str(ctx.output_dir / "artifacts/model_weights.pt"),
+            "last": LAST_CHECKPOINT,
+            "model": "checkpoints/last_weights.pt",
         }
 
         return StageResult(
@@ -88,6 +94,20 @@ class FitStage(Stage):
             },
             "completed",
         )
+
+    def restore(self, ctx: RunContext) -> None:
+        # The trained weights, for later stages; the checkpoints, so this run's
+        # folder holds them too (and can itself be resumed)
+        assert ctx.resumed_from is not None
+        shutil.copytree(
+            ctx.resumed_from / "checkpoints", ctx.output_dir / "checkpoints"
+        )
+        last = torch.load(
+            ctx.output_dir / LAST_CHECKPOINT,
+            map_location="cpu",
+            weights_only=True,
+        )
+        ctx.execution_graph.load_state_dict(last["graph"])
 
 
 class EvaluateStage(Stage):
@@ -128,33 +148,3 @@ class BenchmarkStage(Stage):
 
     def execute(self, ctx: RunContext) -> StageResult:
         return StageResult({}, {}, "completed")
-
-
-def save_checkpoint(
-    path: Path,
-    graph: ExecutionGraph,
-    optimizer: torch.optim.Optimizer,
-    epoch: int,
-    global_step: int,
-    deployable_name: str,
-) -> None:
-    checkpoint = {
-        "model_state_dict": graph.state_dict(),
-        "optimizer_state_dict": optimizer.state_dict(),
-        "epoch": epoch,
-        "global_step": global_step,
-    }
-
-    fit_path = path / "artifacts/fit_last.pt"
-    temp_path = fit_path.with_suffix(".tmp")
-
-    temp_path.parent.mkdir(parents=True, exist_ok=True)
-
-    torch.save(checkpoint, temp_path)
-    os.replace(temp_path, fit_path)
-
-    student = graph.deployable_model(deployable_name)
-    student_path = path / "artifacts/model_weights.pt"
-    temp_path = student_path.with_suffix(".tmp")
-    torch.save(student.state_dict(), temp_path)
-    os.replace(temp_path, student_path)

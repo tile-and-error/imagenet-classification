@@ -1,7 +1,7 @@
 """What the checkpoint files hold. Which files are written, and when, is tested in
 test_training_callbacks.py; here: last.pt is enough to resume, a crash saves the
-weights it crashed with, best.pt keeps the best weights rather than the latest,
-and the fit stage's save_checkpoint writes files that load back."""
+weights it crashed with, and best.pt keeps the best weights rather than the
+latest."""
 
 from collections.abc import Mapping
 from pathlib import Path
@@ -11,13 +11,12 @@ import torch
 from torch import Tensor
 from torch.optim.lr_scheduler import StepLR
 
-from lwfm.core.graph import ExecutionGraph, ModelNode
-from lwfm.orchestration.stages import save_checkpoint
+from lwfm.core.graph import ExecutionGraph
 from lwfm.training import Callback, Trainer, TrainingState
 from lwfm.training.callbacks import ModelCheckpoint
 from lwfm.training.state import StepOutput
 
-from conftest import bare_state, batches, classifier, setup
+from conftest import bare_state, batches, setup
 
 STEPS = 4  # optimizer steps in a whole run, one batch each
 
@@ -151,35 +150,3 @@ def test_best_keeps_the_weights_of_the_best_validation(tmp_path: Path) -> None:
     assert_same_weights(
         torch.load(tmp_path / "checkpoints/best.pt", weights_only=True), best
     )
-
-
-# --- save_checkpoint (the fit stage) --------------------------------------------
-
-
-def test_save_checkpoint_writes_the_fit_state_and_the_deployable_weights(
-    tmp_path: Path,
-) -> None:
-    student, _, _, optimizer = setup()
-    teacher = ModelNode(
-        "teacher", classifier(), inputs="inputs.image", outputs="z", frozen=True
-    )
-    graph = ExecutionGraph([student, teacher])
-    save_checkpoint(
-        tmp_path, graph, optimizer, epoch=3, global_step=12, deployable_name="student"
-    )
-
-    fit = torch.load(tmp_path / "artifacts/fit_last.pt", weights_only=True)
-    assert (fit["epoch"], fit["global_step"]) == (3, 12)
-    assert_same_weights(fit["model_state_dict"], graph.state_dict())  # teacher too
-    assert fit["optimizer_state_dict"] == optimizer.state_dict()
-    # The student alone, loading strictly into a fresh module
-    fresh = classifier()
-    fresh.load_state_dict(
-        torch.load(tmp_path / "artifacts/model_weights.pt", weights_only=True)
-    )
-    assert_same_weights(fresh.state_dict(), student.module.state_dict())
-    # No temporary files left behind
-    assert sorted(path.name for path in (tmp_path / "artifacts").iterdir()) == [
-        "fit_last.pt",
-        "model_weights.pt",
-    ]

@@ -17,7 +17,15 @@ from lwfm.training import Callback, Trainer, TrainingResult, TrainingState
 from lwfm.training.callbacks import EarlyStopping, ModelCheckpoint
 from lwfm.training.state import StepOutput
 
-from conftest import K, ListSink, accuracy, batches, constant_metric, setup
+from conftest import (
+    K,
+    ListSink,
+    accuracy,
+    assert_same_weights,
+    batches,
+    constant_metric,
+    setup,
+)
 
 BATCH_SIZE, BATCHES_PER_EPOCH, EPOCHS = 4, 4, 3
 
@@ -94,13 +102,6 @@ def fit(
         resume_from=run_dir / "checkpoints/last.pt" if resume else None,
     )
     return graph, result
-
-
-def assert_same_weights(got: ExecutionGraph, want: ExecutionGraph) -> None:
-    got_weights, want_weights = got.state_dict(), want.state_dict()
-    assert got_weights.keys() == want_weights.keys()
-    for name, value in want_weights.items():
-        assert torch.equal(got_weights[name], value), name
 
 
 # --- exact resume ---------------------------------------------------------------

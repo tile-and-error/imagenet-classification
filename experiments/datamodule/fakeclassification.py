@@ -58,6 +58,7 @@ class FakeClassificationDataModule(DataModule):
             self.train_dataset = FakeClassificationDataset(
                 self.seed, self.num_train, self.num_classes, self.image_size
             )
+        if stage in ("fit", "val", "all"):  # "val": evaluate, when no fit ran first
             self.val_dataset = FakeClassificationDataset(
                 self.seed + 1, self.num_val, self.num_classes, self.image_size
             )

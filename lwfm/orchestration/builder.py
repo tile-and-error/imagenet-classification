@@ -148,13 +148,12 @@ class ExperimentBuilder:
         mappings: Mapping[str, Callable[..., LRScheduler]],
         config: SchedulerConfig,
         optimizer: Optimizer,
-        epochs: int,
-        train_len: int,
+        steps: int,
     ) -> LRScheduler:
         if config.name not in mappings:
             raise ValueError(f"Scheduler mapping not provided for {config.name}")
 
-        scheduler = mappings[config.name](optimizer, T_max=epochs * train_len)
+        scheduler = mappings[config.name](optimizer, T_max=steps)
 
         return scheduler
 

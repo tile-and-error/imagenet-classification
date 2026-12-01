@@ -37,7 +37,7 @@
   <tr><td>something that happens during training (a schedule, early stopping)</td><td>a subclass of <code class="l">Callback</code></td><td><code>callbacks=[...]</code> in <code class="l">Trainer.fit</code> (slide 15)</td><td class="ok">works now</td></tr>
   <tr><td>a different training step</td><td>a function <code>(state, batch) → StepOutput</code></td><td><code class="l">Trainer(step_fn=...)</code></td><td class="ok">works now</td></tr>
   <tr><td>a dataset</td><td>a subclass of <code class="l">DataModule</code></td><td>config</td><td class="todo">planned</td></tr>
-  <tr><td>a whole step of a run (prune, export)</td><td>a subclass of <code class="l">Stage</code></td><td>a <code class="l">Recipe</code></td><td class="todo">planned</td></tr>
+  <tr><td>a whole step of a run (prune, export)</td><td>a subclass of <code class="l">Stage</code>: <code>execute</code>, and <code>restore</code> if later stages need what it did (slide 19)</td><td>a <code class="l">Recipe</code></td><td class="todo">planned</td></tr>
   <tr><td>a cost measurement</td><td>a subclass of <code class="l">Benchmark</code></td><td>the benchmark stage</td><td class="todo">planned</td></tr>
   <tr><td>a change to a trained model (prune, quantise)</td><td>a <code class="l">ModelTransform</code></td><td>a transform stage</td><td class="todo">planned</td></tr>
 </table>

@@ -66,7 +66,7 @@ class OptimizerConfig(StrictConfig):
 
 class SchedulerConfig(StrictConfig):
     name: str
-    interval: str
+    interval: Literal["step", "epoch"]
 
 
 class TrainingConfig(StrictConfig):
