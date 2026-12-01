@@ -28,6 +28,10 @@ examples = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "--cov=lwfm --cov-report=term-missing:skip-covered"
+
+[tool.coverage.run]
+branch = true # check all branches both ways
 
 # Enforce Ruff Linting
 [tool.ruff]
@@ -65,4 +69,5 @@ strictSetInference = true
 [dependency-groups]
 dev = [
     "pyright>=1.1.414",
+    "pytest-cov>=7.1.0",
 ]
