@@ -11,7 +11,7 @@ from lwfm.core.graph import ExecutionGraph, ModelNode
 from lwfm.core.types import Batch
 from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.results.router import OutputRouter
-from lwfm.results.sinks import LocalFileSink, OutputSink
+from lwfm.results.sinks import LocalFileSink
 from lwfm.training import Callback, Trainer, TrainingResult, TrainingState
 from lwfm.training.callbacks import (
     EarlyStopping,
@@ -25,31 +25,12 @@ from conftest import (
     CE_READS,
     K,
     ListSink,
+    bare_state,
     batches,
     classifier,
     constant_metric,
     setup,
 )
-
-
-def bare_state(
-    graph: ExecutionGraph,
-    loss: LossComposer,
-    optimizer: torch.optim.Optimizer,
-    sink: OutputSink | None = None,
-    metric_names: tuple[str, ...] = ("top1",),
-) -> TrainingState:
-    """A TrainingState for calling a callback's hooks directly, without a training
-    loop."""
-    return TrainingState(
-        graph=graph,
-        loss=loss,
-        optimizer=optimizer,
-        device=torch.device("cpu"),
-        output_sink=sink,
-        metric_names=metric_names,
-    )
-
 
 # --- LossWeightSchedule ---------------------------------------------------------
 
