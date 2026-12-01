@@ -42,6 +42,25 @@ def test_copies_input_columns() -> None:
     assert hyperparameters["lr"] == (0.1, 0.01)
 
 
+def test_hyperparameters_table_iterable() -> None:
+    hyperparameters = HyperParameters(TABLE)
+    columns = hyperparameters.names
+    rows = list(zip(*(TABLE[param_name] for param_name in columns), strict=True))
+
+    assert len(hyperparameters) == len(rows)
+    it = iter(hyperparameters)
+    for i in range(len(hyperparameters)):
+        row_dict = {
+            columns[column_idx]: rows[i][column_idx]
+            for column_idx in range(len(columns))
+        }
+        assert row_dict == next(it)
+
+    # Exhausted after the last row
+    with pytest.raises(StopIteration):
+        next(it)
+
+
 @pytest.mark.parametrize("table", [{}, {"lr": []}, {"lr": [], "optimizer": []}])
 def test_empty_tables_have_no_rows(table: HyperparameterTable) -> None:
     hyperparameters = HyperParameters(table)
