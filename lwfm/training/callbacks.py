@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 import torch
 from torch import Tensor
@@ -8,9 +8,15 @@ from torch import Tensor
 from lwfm.core.types import Batch
 from lwfm.loss.losses import LossBinding
 from lwfm.results.artifacts import save_artifact
+from lwfm.training.state import CallbackState
 
 if TYPE_CHECKING:
-    from lwfm.training.state import StepOutput, TrainingResult, TrainingState
+    from lwfm.training.state import (
+        Checkpoint,
+        StepOutput,
+        TrainingResult,
+        TrainingState,
+    )
 
 # In the order they first fire within a fit
 HOOKS = (
@@ -78,6 +84,13 @@ class Callback:
         self, state: "TrainingState", metrics: dict[str, float]
     ) -> None: ...
     def on_fit_end(self, state: "TrainingState", result: "TrainingResult") -> None: ...
+
+    # What the callback has learned during a fit (e.g. a best value), saved in
+    # last.pt so `Trainer.fit(resume_from=...)` carries on from it
+    def state_dict(self) -> CallbackState:
+        return {}
+
+    def load_state_dict(self, state_dict: CallbackState) -> None: ...
 
 
 def check_callbacks(callbacks: Sequence[Callback]) -> None:
@@ -177,6 +190,17 @@ class EarlyStopping(Callback):
         if self.validations_without_improvement >= limit:
             state.should_stop = True
 
+    def state_dict(self) -> CallbackState:
+        return {
+            "best": self.best,
+            "validations_without_improvement": self.validations_without_improvement,
+        }
+
+    def load_state_dict(self, state_dict: CallbackState) -> None:
+        count = state_dict["validations_without_improvement"]
+        assert isinstance(count, int)
+        self.best, self.validations_without_improvement = state_dict["best"], count
+
 
 class ModelCheckpoint(Callback):
     """Saves one node's weights as `best.pt` whenever `monitored_metric` improves
@@ -222,6 +246,12 @@ class ModelCheckpoint(Callback):
             require_metric(self, self.monitored_metric, state)
         self.best_value = None
 
+    def state_dict(self) -> CallbackState:
+        return {"best_value": self.best_value}
+
+    def load_state_dict(self, state_dict: CallbackState) -> None:
+        self.best_value = state_dict["best_value"]
+
     def on_validation_end(
         self, state: "TrainingState", metrics: dict[str, float]
     ) -> None:
@@ -251,7 +281,7 @@ class ModelCheckpoint(Callback):
     def _save(
         self,
         state: "TrainingState",
-        contents: dict[str, Any],
+        contents: "Checkpoint | dict[str, Tensor]",
         path: Path,
         event_name: str,
     ) -> None:

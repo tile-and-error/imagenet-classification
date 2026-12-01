@@ -217,6 +217,10 @@ def test_checkpoint_last_holds_the_full_training_state(tmp_path: Path) -> None:
         "scaler",
         "global_step",
         "epoch",
+        "batches_in_epoch",
+        "rng",
+        "rng_at_epoch_start",
+        "callbacks",
     }
     assert (last["global_step"], last["epoch"]) == (7, 2)
 

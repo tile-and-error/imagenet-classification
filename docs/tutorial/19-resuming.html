@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>19. Resuming a run</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" media="(prefers-color-scheme: light)" href="assets/vendor/hljs-github.min.css">
+<link rel="stylesheet" media="(prefers-color-scheme: dark)" href="assets/vendor/hljs-github-dark.min.css">
+<script src="assets/vendor/hljs-highlight.min.js"></script>
+<script src="assets/vendor/hljs-python.min.js"></script>
+<script src="assets/nav.js" defer></script>
+</head>
+<body>
+<main>
+<header class="top"><span><a href="../index.html">Docs</a> / <a href="index.html">lwfm tutorial</a></span><span data-slide-counter>19</span>
+<span><code class="t">torch</code> PyTorch &nbsp; <code class="l">lwfm</code> ours</span></header>
+<h1>19. Resuming a run</h1>
+
+<p class="lead">A cluster job can hit its time limit or crash. <code class="l">ModelCheckpoint</code> still writes <code>last.pt</code> when that happens (slide 17), and <code>fit(..., resume_from=...)</code> carries on from it exactly where training stopped, even part-way through an epoch.</p>
+<pre class="code"><code class="language-python">seed_everything(1)                                         # any seed: last.pt restores the weights and generators
+student = make_student()                                   # fresh objects, built as before
+resumed_dir = run_dir.parent / &quot;demo_run_resumed&quot;          # a new directory for the new run's records
+with OutputRouter(LocalFileSink(resumed_dir)) as sink:
+    result = Trainer(device=&quot;cpu&quot;, max_epochs=5).fit(       # limits are totals: 3 epochs done, 2 to go
+        ExecutionGraph([student]), train_loader, loss,
+        torch.optim.SGD(student.parameters(), lr=0.1),
+        val_loader=val_loader, metrics=metrics,
+        callbacks=[ModelCheckpoint(resumed_dir, node=&quot;student&quot;, monitored_metric=&quot;top1&quot;)],
+        output_sink=sink,
+        resume_from=run_dir / &quot;checkpoints/last.pt&quot;,       # lwfm: carry on from here
+    )
+result.global_step, result.epochs_completed</code></pre>
+<pre class="output">(100, 5)</pre>
+<table>
+  <tr><th><code>last.pt</code> restores</th><th>So that</th></tr>
+  <tr><td>the graph, loss, optimizer, scheduler and fp16 scaler</td><td>the weights, momentum and learning rate carry on</td></tr>
+  <tr><td><code>global_step</code>, <code>epoch</code>, and the batches already done this epoch</td><td>the run picks up at the next batch, and logs at the right steps</td></tr>
+  <tr><td>the torch, CUDA, Python and NumPy random generators</td><td>shuffling, dropout and augmentation draw the same numbers</td></tr>
+  <tr><td>each callback's <code>state_dict()</code></td><td><code>ModelCheckpoint</code> remembers its best score, <code>EarlyStopping</code> its count</td></tr>
+</table>
+<p class="muted">Resume with the same settings, data and callbacks it was saved with: a missing scheduler, different callbacks or a shorter loader fail before the first batch. The run's <code>trainer/settings</code> event records <code>resumed_from</code>. <code>LocalFileSink</code> refuses a directory that already holds a run, so the resumed run records to a new one.</p>
+<div class="parts"><div class="part t"><h4>From PyTorch</h4><ul><li><code class="t">load_state_dict</code> — every part of <code>last.pt</code> is an ordinary state dict, loaded with <code class="t">torch.load(..., weights_only=True)</code>.</li></ul></div><div class="part l"><h4>From lwfm (ours)</h4><ul><li><code class="l">fit(..., resume_from=path)</code> — the only new argument.</li><li><code class="l">Callback.state_dict()</code> / <code class="l">load_state_dict()</code> — override both in a callback that learns something during a fit.</li></ul></div></div>
+<div class="why"><strong>Why exact?</strong> A resumed run should end where an uninterrupted one would, or comparing runs means nothing. To make that hold, validation leaves the random generators as it found them, so a resumed run can skip the validation it was saved after. <code>tests/unit/test_checkpoint_resume.py</code> checks a resumed run matches an unbroken one weight for weight.</div>
+
+</main>
+<nav class="pager"><a rel="prev" href="18-settings-and-checks.html">← 18. Settings, sweeps and checks</a><span class="off">.</span></nav>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
