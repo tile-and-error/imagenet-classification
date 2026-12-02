@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>19. Hyperparameter tables</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" media="(prefers-color-scheme: light)" href="assets/vendor/hljs-github.min.css">
+<link rel="stylesheet" media="(prefers-color-scheme: dark)" href="assets/vendor/hljs-github-dark.min.css">
+<script src="assets/vendor/hljs-highlight.min.js"></script>
+<script src="assets/vendor/hljs-python.min.js"></script>
+<script src="assets/nav.js" defer></script>
+</head>
+<body>
+<main>
+<header class="top"><span><a href="../index.html">Docs</a> / <a href="index.html">lwfm tutorial</a></span><span data-slide-counter>19</span>
+<span><code class="t">torch</code> PyTorch &nbsp; <code class="l">lwfm</code> ours</span></header>
+<h1>19. Hyperparameter tables</h1>
+
+<p class="lead">A sweep is a table: a <code>dict</code> from each hyperparameter name to a column of values, where row <code>i</code> is run <code>i</code>. Build big tables from small ones with four helpers in <code class="l">lwfm.util.hyperparameters</code>.</p>
+<pre class="code"><code class="language-python">optimizers = hstack(
+    {&quot;optimizer&quot;: [&quot;sgd&quot;, &quot;adam&quot;], &quot;lr&quot;: [0.1, 0.001]},  # each lr belongs to its optimizer
+    {&quot;momentum&quot;: [0.9, 0.0]},                               # lwfm: one more column, row by row
+)
+sweep = vstack(
+    cartesian(optimizers, {&quot;batch_size&quot;: [8, 16]}),         # lwfm: every pair x every batch size
+    {&quot;optimizer&quot;: [&quot;sgd&quot;], &quot;lr&quot;: [0.05], &quot;momentum&quot;: [0.0], &quot;batch_size&quot;: [32]},
+)
+for row in HyperParameters(sweep):                          # lwfm: checks columns are equal length
+    print(row)</code></pre>
+<pre class="output">{'optimizer': 'sgd', 'lr': 0.1, 'momentum': 0.9, 'batch_size': 8}
+{'optimizer': 'sgd', 'lr': 0.1, 'momentum': 0.9, 'batch_size': 16}
+{'optimizer': 'adam', 'lr': 0.001, 'momentum': 0.0, 'batch_size': 8}
+{'optimizer': 'adam', 'lr': 0.001, 'momentum': 0.0, 'batch_size': 16}
+{'optimizer': 'sgd', 'lr': 0.05, 'momentum': 0.0, 'batch_size': 32}</pre>
+<table>
+  <tr><th>Helper</th><th>Rows of the result</th><th>Refuses</th></tr>
+  <tr><td><code>grid(axes)</code></td><td>every combination of each column's values</td><td></td></tr>
+  <tr><td><code>cartesian(*tables)</code></td><td>every combination of the tables' <em>rows</em></td><td>a name in two tables</td></tr>
+  <tr><td><code>hstack(*tables)</code></td><td>row <code>i</code> of every table, side by side</td><td>a name in two tables; differing row counts</td></tr>
+  <tr><td><code>vstack(*tables)</code></td><td>the first table's rows, then the next's</td><td>differing names</td></tr>
+</table>
+<p>The finished table goes to <code class="l">ExperimentBuilder.build_from_yaml(yaml_path, hyperparameters=sweep, ...)</code>.</p>
+<p class="muted">The builder accepts the table but does not apply it to the config yet. <code>examples/hyperparameters.ipynb</code> runs every helper, the error cases, and the builder call.</p>
+
+</main>
+<nav class="pager"><a rel="prev" href="18-settings-and-checks.html">← 18. Settings, sweeps and checks</a><span class="off">.</span></nav>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
