@@ -85,7 +85,7 @@ class ExperimentBuilder:
         )
 
     @staticmethod
-    def build_loss_binding(
+    def _build_loss_binding(
         mappings: Mapping[str, Callable[..., nn.Module]], config: LossConfig
     ) -> LossBinding:
         if config.type not in mappings:
@@ -96,11 +96,11 @@ class ExperimentBuilder:
         return LossBinding(config.name, loss, config.inputs, config.weight)
 
     @staticmethod
-    def build_loss_composer(
+    def _build_loss_composer(
         mappings: Mapping[str, Callable[..., nn.Module]], config: list[LossConfig]
     ) -> LossComposer:
         loss_bindings = [
-            ExperimentBuilder.build_loss_binding(mappings, loss_config)
+            ExperimentBuilder._build_loss_binding(mappings, loss_config)
             for loss_config in config
         ]
 
@@ -179,7 +179,7 @@ class ExperimentBuilder:
         data_module = cls._build_data_module(
             data_module_mappings, config.data, config.seed
         )
-        loss_composer = cls.build_loss_composer(loss_mappings, config.losses)
+        loss_composer = cls._build_loss_composer(loss_mappings, config.losses)
         metric_bindings = cls._build_metric_bindings(metric_mappings, config.metrics)
         optimizer = partial(
             cls._build_optimizer, optimizer_mappings, config.training.optimizer
