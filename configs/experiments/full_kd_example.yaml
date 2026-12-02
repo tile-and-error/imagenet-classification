@@ -1,62 +1,215 @@
-# Still unanswered: Hyperparameter searches? Data passing between runs? Multiple runs per experiment?
+# Reference experiment: every option in spec.md, with what it means. The values are
+# meaningless; copy this file and delete what you don't need. Rules marked (spec)
+# are checked when the file is loaded, before anything is built.
+#
+# One file is one experiment: one architecture, the value of every hyperparameter
+# and its workflow. YAML builds nothing itself: each
+# model, loss, metric, optimizer, scheduler and callback is made by a Python
+# factory registered under the same name as its entry here.
+#
+# Not in YAML, set in Python instead: the data module (splits, preprocessing,
+# batching, workers; shared by every run), the device, the output sinks (console
+# by default), and any hyperparameter combinations to try (see the end of this
+# file). So one file runs unchanged on any machine.
+#
+# Unknown keys anywhere are errors. Write floats with a dot (1.0e-3, not 1e-3):
+# YAML 1.1 parsers such as PyYAML read 1e-3 as a string.
 
-name:
-  NAME OF EXPERIMENT # QUESTION: Why not just use this as the output dir (root in output later in config)?
-  # Or something which is a function of this (e.g., include datetime)?
-seed: 42
-device: cuda # NOTE: different partitions have different GPUs available and CPU cores
+schema_version: 1 # always 1 for this format
+
+# Experiment name, also its output directory: <root>/<name>/<started_at>/, where
+# root (default runs/) is set in Python. Each run goes in t<config>_s<seed>/.
+name: full_kd_example
+
+# Replicates: every configuration runs once per seed. Seeding happens before any
+# factory is called, so weights and EMA copies depend on the seed.
+seeds: [101, 202, 303]
+
+# ---------------------------------------------------------------------------
+# Models: the nodes of the graph. Each entry name is a node name and the name of
+# its factory. Entry names are unique across models, losses, metrics and
+# callbacks, cannot contain '.', and cannot be 'optimizer' or 'scheduler' (spec).
+#
+# Factories are called as factory(**params). A factory's hyperparameters are its
+# parameters WITHOUT a default; `params` must list exactly those (spec). Anything
+# with a default, or bound with functools.partial, is a fixed choice and cannot be
+# set here. To record or vary an argument, make it a required keyword argument.
+# ---------------------------------------------------------------------------
 models:
-  student: # node name; outputs are student.<write>
-    # All nodes require inputs and outputs, which are coalesced to Name | Sequence[Name] (as in building blocks)
-    inputs: inputs.image
-    outputs: logits
-    frozen: false # frozen makes more sense than pretrained in terms of objective
-    # Any other (potential parameters) should only be passed in through 'params'.
-    # Can be omitted if none, and coalesced to empty dictionary. Although, can just be forced to be explicit.
-    params: # hyperparameters e.g., number of layers for resnet student
+  student: # make_student(*, dropout: float, widths: list[int]) -> nn.Module
+    # Values passed to forward(), in order: <group>.<field> for batch fields,
+    # <node>.<output> for another node's outputs. Required (except ema_of nodes).
+    inputs: [inputs.image]
+    # Names of the returned values, one per item, published as student.<output>.
+    outputs: [logits, features]
+    frozen: false # default false; true = no gradients, always in eval mode
+    deploy: false # default false; see student_ema
+    params:
+      dropout: 0.1
+      widths: [32, 64, 128] # a list-valued hyperparameter
+
+  teacher: # make_teacher() -> nn.Module, e.g. a loaded checkpoint
+    inputs: [inputs.image]
+    outputs: [logits, features]
+    frozen: true # pretrained and fixed: it only produces targets
+    # no params: the factory has no required arguments
+
   student_ema:
-    inputs: inputs.image
-    outputs: logits
-  teacher:
-    inputs: inputs.image
-    outputs: logits
-    frozen: true
+    # An exponential moving average of `student`, built in by lwfm (no factory):
+    # it starts as a copy of the source (made after seeding), inherits its
+    # inputs and outputs (so give neither), is frozen, and after every optimizer
+    # step moves as ema <- m * ema + (1 - m) * source. The source must exist,
+    # must not be frozen, and must not itself be an EMA (spec).
+    ema_of: student
+    # deploy: true marks a node that may be benchmarked or exported; fit saves its
+    # weights. At least one node must be deployed (spec), so a teacher or
+    # training-only node is never measured by accident. Several may be.
+    deploy: true
+    params:
+      momentum: 0.9999 # the EMA's only hyperparameter
+
+# ---------------------------------------------------------------------------
+# Losses: the total loss is the weighted sum of all terms. Factories are called as
+# factory(**params) without `weight`, and return a callable giving a scalar.
+# ---------------------------------------------------------------------------
 losses:
-  # Compared to smoke.yaml -- no 'type' field present.
-  ce:
-    # NOTE: inputs order matters
-    inputs: [student.logits, targets.class] # CrossEntropyLoss(input, target)
-    weight: 1.0
+  ce: # make_ce(*, label_smoothing: float) -> nn.CrossEntropyLoss(...)
+    inputs: [student.logits, targets.class] # passed to the loss in this order
+    params:
+      # Required in every loss: its weight in the total, finite and >= 0 (spec).
+      # Not a factory argument, and a factory may not declare it.
+      weight: 1.0
+      label_smoothing: 0.1
+
+  kd: # make_kd(*, temperature: float) -> KDLoss(temperature)
+    inputs: [student.logits, teacher.logits]
+    params:
+      # weight 0 removes the term entirely: it is not built or evaluated, its
+      # other params have no effect, and nodes only it reads (here, possibly the
+      # teacher) need not run during training. There is no `enabled` field.
+      weight: 0.5
+      temperature: 4.0
+
+  feature_match: # nn.MSELoss, registered directly: no params besides weight
+    inputs: [student.features, teacher.features]
+    params:
+      weight: 0.1
+
+# ---------------------------------------------------------------------------
+# Metrics: computed on validation during fit and by evaluate stages, reported as
+# <split>/<metric> (e.g. val/ema_top1). Factories return a torchmetrics.Metric.
+# One factory may be registered under several names (top1 and ema_top1 below).
+# ---------------------------------------------------------------------------
 metrics:
-  # The exact object is specified by the user in their own implementation, they may choose to do partial function application
-  # on some builder/constructor for variants. e.g., top1 and top5 could be something like partial(TopK, k=1) and partial(TopK, k=5)
-  top1: # this will be the string name in the mapping
-    inputs: [student.logits, targets.class] # currently ordering matters -- update(preds, target)
-    kwargs:
-      # These should be explicitly visible from the actual factory method. They should match *exactly* (no defaults).
-      # This forces experiment to be created with exact tweaked parameters in mind.
-      # num_classes: 10  # this is likely a fixed part of the experiment
-      average: micro
-  top5:
-    inputs: [student.logits, targets.class]
-    kwargs:
-      average: micro
+  top1: # partial(MulticlassAccuracy, num_classes=1000, top_k=1)
+    inputs: [student.logits, targets.class] # passed to update() in this order
+  ema_top1: # the same factory as top1, on the EMA's logits
+    inputs: [student_ema.logits, targets.class]
+  ema_top5: # make_topk(*, top_k: int) -> MulticlassAccuracy(1000, top_k=top_k)
+    inputs: [student_ema.logits, targets.class]
+    params:
+      # Metric params are allowed but can never be varied by a combination (spec):
+      # how results are measured is not a hyperparameter.
+      top_k: 5
+
+# Optimizer: factory(parameters, **params). lwfm passes the graph's trainable
+# parameters positionally. torch.optim.SGD defaults every argument, so to record
+# lr it needs a two-line factory: make_sgd(parameters, *, lr, weight_decay).
+optimizer:
+  params:
+    lr: 0.1
+    weight_decay: 5.0e-5
+
+# Scheduler (optional): factory(optimizer, **params); lwfm passes the optimizer.
+scheduler: # CosineAnnealingLR(optimizer, T_max): T_max is required, so it is a param
+  interval: step # step or epoch: when the scheduler steps
+  params:
+    T_max: 90
+
+# Callbacks (optional): factory(**params) -> Callback. Fixed arguments, such as a
+# loss name, are bound in Python: partial(LossWeightRamp, "kd").
+callbacks:
+  kd_ramp:
+    params:
+      ramp_steps: 10000
+
+# The metric that selects checkpoints (fit keeps fit.best where it is best) and,
+# with combinations, the configuration with the best mean over seeds. Must be a
+# val/ metric declared above (spec).
+objective:
+  metric: val/ema_top1
+  goal: max # max or min
+
+# Training loop settings. Plain scalars that combinations cannot set, so the training
+# budget is the same for every run. Set at least one of max_epochs, max_steps.
 training:
-  optimizer: { name: sgd, lr: 0.01 }
-  max_epochs: 1
-  max_steps: 2
-  scheduler:
-    name: cosine_annealing_lr
-    interval: step
+  max_epochs: 90
+  max_steps: 100000
+  val_every_n_steps: 1000 # default: validate once per epoch
+  accumulate_grad_batches: 1 # default 1
+  clip_grad_norm: 1.0 # default: no clipping
+  precision: bf16 # fp32 (default), bf16 or fp16
+
+# ---------------------------------------------------------------------------
+# Recipe (optional): stages run in order. Each is a single-key mapping whose key
+# is its type. Its name is its type unless `name` is given; names are unique.
+# Outputs are fixed by the type: fit -> best, last (deployable weights of every
+# deployed node) and state (resumable). <stage>.<output> is the only artifact
+# reference and must name an output of an earlier stage (spec). Splits are plain
+# names (train, val, test) chosen from the data module.
+#
+# Omitting `recipe` runs the default: fit (train, val), evaluate fit.best on val,
+# benchmark fit.best. This one spells every option out.
+# ---------------------------------------------------------------------------
 recipe:
-  stages:
-    - { name: fit, type: fit }
-    - { name: eval_val, type: evaluate, split: val }
-    - { name: bench, type: benchmark, warmup: 2, repeats: 5, batch_size: 1 }
-outputs:
-  root: run_outputs # $(cwd)/run_outputs -- on local runs this would be just wherever you run the code from
-  sinks: # local, console, plot
-    local:
-    sink:
-deployed_nodes:
-  student_ema:
+  - fit:
+      train_split: train
+      val_split: val # optional: without it, no validation during fit
+  - evaluate:
+      name: eval_best # needed: two evaluate stages can't both be "evaluate"
+      weights: fit.best
+      split: val # an experiment run with combinations may not use test (spec)
+      metrics: [ema_top1, ema_top5] # optional; default all
+  - evaluate:
+      name: eval_last
+      weights: fit.last
+      split: val
+  - benchmark:
+      weights: fit.best
+      node: student_ema # needed only when several nodes are deployed
+  # - export: {weights: fit.best, node: student_ema}  # listed as "later" in the spec
+
+# ---------------------------------------------------------------------------
+# Hyperparameter combinations are not in YAML. They are built in Python with
+# lwfm.util.hyperparameters and passed to ExperimentBuilder as a HyperParameters
+# table: one trial per row and seed. Without one, this file runs as written.
+#
+# Columns are addresses <entry>.<param> (student.dropout, kd.weight,
+# optimizer.lr); the same address is used in the trial table and in results. Each
+# row replaces the base values at its addresses, so every address must already
+# exist in the params above. Rejected before anything is built (spec): an unknown
+# address; one outside params (wiring, training, recipe, seeds, a whole entry); a
+# metric param; an empty table; any use of the test split in the recipe.
+#
+# For example, three coupled KD settings (rows side by side, so a weight of 0 is
+# never paired with several temperatures), each tried at every learning rate and
+# student width:
+#
+#   from lwfm.orchestration.hyperparameters import HyperParameters
+#   from lwfm.util.hyperparameters import cartesian, grid
+#
+#   kd = {"kd.weight": [0.0, 0.5, 1.0], "kd.temperature": [4.0, 4.0, 2.0]}
+#   rows = HyperParameters(cartesian(kd, grid({
+#       "optimizer.lr": [0.1, 0.2],
+#       "student.widths": [[32, 64, 128], [64, 128, 256]],  # list values
+#   })))
+#   ExperimentBuilder.build_from_yaml(path, rows, ...)
+#
+# That is 3 x 2 x 2 = 12 configurations x 3 seeds = 36 runs. Before anything
+# runs, the trial table is shown: only columns that vary are tabulated, fixed
+# values are listed once. Configurations that become identical (e.g. a weight-0
+# loss with different temperatures) are merged, and the table is written to
+# trials.csv. The best configuration is written as best.yaml: this file with the
+# winning values and name full_kd_example_final. Run that once with a test
+# evaluation for the final result.
+# ---------------------------------------------------------------------------
