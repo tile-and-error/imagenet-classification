@@ -22,7 +22,7 @@ from lwfm.core.yamlutil import load_yaml_config
 from lwfm.data.modules import DataModule
 from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
-from lwfm.orchestration.experiment import Experiment
+from lwfm.orchestration.experiment import Experiment, Trial
 from lwfm.orchestration.hyperparameters import HyperparameterTable
 
 
@@ -159,11 +159,9 @@ class ExperimentBuilder:
         return scheduler
 
     @classmethod
-    def build_from_yaml(
+    def _build_trial(
         cls,
-        yaml_path: Path,
-        *,
-        hyperparameters: HyperparameterTable,
+        config,
         model_mappings: Mapping[str, Callable[..., nn.Module]],
         data_module_mappings: Mapping[str, Callable[..., DataModule]],
         preprocessing_mappings: Mapping[str, Callable[..., nn.Module]],
@@ -171,9 +169,7 @@ class ExperimentBuilder:
         metric_mappings: Mapping[str, Callable[..., Metric]],
         optimizer_mappings: Mapping[str, Callable[..., Optimizer]],
         scheduler_mappings: Mapping[str, Callable[..., LRScheduler]],
-    ) -> Experiment:
-        # TODO: do something with hyperparameters
-        config = load_yaml_config(yaml_path)
+    ) -> Trial:
 
         models = [cls._build_model(model_mappings, config.model)]
         data_module = cls._build_data_module(
@@ -191,7 +187,7 @@ class ExperimentBuilder:
         else:
             scheduler = None
 
-        return Experiment(
+        return Trial(
             config,
             models=models,
             data_module=data_module,
@@ -200,3 +196,35 @@ class ExperimentBuilder:
             optimizer=optimizer,
             scheduler=scheduler,
         )
+
+    @classmethod
+    def _build_from_yaml(
+        cls,
+        yaml_path: Path,
+        *,
+        hyperparameters: HyperparameterTable,
+        model_mappings: Mapping[str, Callable[..., nn.Module]],
+        data_module_mappings: Mapping[str, Callable[..., DataModule]],
+        preprocessing_mappings: Mapping[str, Callable[..., nn.Module]],
+        loss_mappings: Mapping[str, Callable[..., nn.Module]],
+        metric_mappings: Mapping[str, Callable[..., Metric]],
+        optimizer_mappings: Mapping[str, Callable[..., Optimizer]],
+        scheduler_mappings: Mapping[str, Callable[..., LRScheduler]],
+    ) -> Experiment:
+        config = load_yaml_config(yaml_path)
+
+        trials = (
+            cls._build_trial(
+                config,
+                model_mappings,
+                data_module_mappings,
+                preprocessing_mappings,
+                loss_mappings,
+                metric_mappings,
+                optimizer_mappings,
+                scheduler_mappings
+            )
+            # for something in HyperparameterTable
+        )
+
+        return Experiment(trials)

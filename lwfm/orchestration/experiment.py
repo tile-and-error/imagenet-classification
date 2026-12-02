@@ -28,6 +28,15 @@ from lwfm.training.trainer import Trainer
 
 
 class Experiment:
+    def __init__(self, trials):
+        self.trials = trials
+
+    def run(self):
+        for trial in self.trials:
+            trial.run()
+    
+
+class Trial:
     def __init__(
         self,
         config: ExperimentConfig,
