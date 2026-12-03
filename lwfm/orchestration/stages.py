@@ -9,7 +9,6 @@ from torch.utils.data import DataLoader
 
 from lwfm.core.graph import ExecutionGraph
 from lwfm.data.modules import DataModule
-from lwfm.data.split import split_loader
 from lwfm.orchestration.runcontext import RunContext
 
 
@@ -28,6 +27,15 @@ class Stage(ABC):
     def execute(self, ctx: RunContext) -> StageResult: ...
 
 
+def split_loader(data_module: DataModule, split: str) -> DataLoader:
+    loaders = {
+        "train": data_module.train_dataloader,
+        "val": data_module.val_dataloader,
+        "test": data_module.test_dataloader,
+    }
+    if split not in loaders:
+        raise ValueError(f"Incorrect split {split}")
+    return loaders[split]()
 
 
 class FitStage(Stage):
