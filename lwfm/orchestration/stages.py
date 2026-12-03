@@ -5,10 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader
 
 from lwfm.core.graph import ExecutionGraph
-from lwfm.data.modules import DataModule
 from lwfm.data.split import split_loader
 from lwfm.orchestration.runcontext import RunContext
 
@@ -26,8 +24,6 @@ class Stage(ABC):
 
     @abstractmethod
     def execute(self, ctx: RunContext) -> StageResult: ...
-
-
 
 
 class FitStage(Stage):
