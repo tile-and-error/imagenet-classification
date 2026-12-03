@@ -165,7 +165,7 @@ def test_save_checkpoint_writes_the_fit_state_and_the_deployable_weights(
     )
     graph = ExecutionGraph([student, teacher])
     save_checkpoint(
-        tmp_path, graph, optimizer, epoch=3, global_step=12, deployable_name="student"
+        tmp_path, graph, optimizer, epoch=3, global_step=12, deployed_nodes=["student"]
     )
 
     fit = torch.load(tmp_path / "artifacts/fit_last.pt", weights_only=True)
