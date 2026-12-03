@@ -24,6 +24,37 @@ K = 3  # classes in the training tests
 CE_READS = ["student.logits", "targets.class"]
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
+type YamlValue = (
+    bool | int | float | str | None | list[YamlValue] | dict[str, YamlValue]
+)
+
+# A minimal experiment in the spec.md format, parsed by each test that needs it
+EXPERIMENT_YAML = """
+schema_version: 1
+name: tiny
+seeds: [0]
+models:
+  student:
+    inputs: [inputs.image]
+    outputs: [logits]
+    deploy: true
+    params: {hidden: 4}
+losses:
+  ce:
+    inputs: [student.logits, targets.class]
+    params: {weight: 1.0}
+metrics:
+  top1:
+    inputs: [student.logits, targets.class]
+optimizer:
+  params: {lr: 0.1}
+objective:
+  metric: val/top1
+  goal: max
+training:
+  max_steps: 1
+"""
+
 
 class ListSink(OutputSink):
     """Keeps every event in memory. With `log`, also appends `(sink, name)` to it, to

@@ -1,202 +1,264 @@
-from collections.abc import Callable, Iterable, Mapping
+import secrets
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
 import torch.nn as nn
+import yaml
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 from torchmetrics import Metric
-from torchvision.transforms import v2
 
 from lwfm.core.config import (
-    DataConfig,
-    LossConfig,
-    MetricConfig,
-    ModelConfig,
-    OptimizerConfig,
-    PreprocessingConfig,
-    SchedulerConfig,
+    BenchmarkStep,
+    EvaluateStep,
+    ExperimentConfig,
+    FitStep,
+    RecipeStep,
 )
-from lwfm.core.graph import ModelNode
-from lwfm.core.yamlutil import load_yaml_config
+from lwfm.core.graph import ExecutionGraph, ModelNode
+from lwfm.core.types import Batch
 from lwfm.data.modules import DataModule
+from lwfm.evaluation.evaluator import Evaluator
 from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
-from lwfm.orchestration.experiment import Experiment
-from lwfm.orchestration.hyperparameters import HyperparameterTable
+from lwfm.orchestration.experiment import Experiment, Trial
+from lwfm.orchestration.hyperparameters import HyperParameters
+from lwfm.orchestration.recipe import Recipe
+from lwfm.orchestration.runcontext import RunContext
+from lwfm.orchestration.stages import BenchmarkStage, EvaluateStage, FitStage, Stage
+from lwfm.results.router import OutputRouter
+from lwfm.results.sinks import ConsoleSink, LocalFileSink, OutputSink
+from lwfm.training.trainer import Trainer, seed_everything
 
 
 class ExperimentBuilder:
-    @staticmethod
-    def _build_preprocessing(config: PreprocessingConfig) -> list[nn.Module]:
-        preprocessing = []
+    @classmethod
+    def build(
+        cls,
+        config: ExperimentConfig,
+        hyperparameters: HyperParameters | None = None,
+        *,
+        data_module: DataModule,
+        model_factories: Mapping[str, Callable[..., nn.Module]],
+        loss_factories: Mapping[str, Callable[..., nn.Module]],
+        metric_factories: Mapping[str, Callable[..., Metric]],
+        optimizer_factory: Callable[..., Optimizer],
+        scheduler_factory: Callable[..., LRScheduler] | None = None,
+        device: str = "cpu",
+        sinks: Sequence[str] = ("console",),
+        output_root: Path = Path("runs"),
+    ) -> Experiment:
+        """One trial per row of `hyperparameters` and seed in `config.seeds`.
 
-        if config.resize is not None:
-            preprocessing.append(v2.Resize(tuple(config.resize), antialias=True))
-        if config.normalization is not None:
-            preprocessing.append(
-                v2.Normalize(config.normalization.mean, config.normalization.std)
-            )
-
-        return preprocessing
-
-    @staticmethod
-    def _build_model(
-        mappings: Mapping[str, Callable[..., nn.Module]], config: ModelConfig
-    ) -> ModelNode:
-        model_name = config.name
-
-        if model_name not in mappings:
-            raise ValueError(f"Model mapping not provied for type {model_name}")
-
-        base_model = mappings[model_name](weights=None, num_classes=config.num_classes)
-
-        preprocessing = config.preprocess
-
-        if preprocessing is not None:
-            model_with_preprocessing = ExperimentBuilder._build_preprocessing(
-                preprocessing
-            ) + [base_model]
-            model = nn.Sequential(*model_with_preprocessing)
-        else:
-            model = base_model
-
-        model_node = ModelNode(
-            name=config.node, module=model, inputs=config.inputs, outputs=config.outputs
+        Each row sets `<entry>.<param>` addresses (e.g. `optimizer.lr`) in the
+        config; every row is checked before anything is built. Without
+        `hyperparameters`, the config runs as written. Factories are keyed by
+        entry name and called with the entry's `params`.
+        """
+        _check_factories("models", config.models, model_factories)
+        _check_factories("losses", config.losses, loss_factories)
+        _check_factories("metrics", config.metrics, metric_factories)
+        if config.scheduler is not None and scheduler_factory is None:
+            raise ValueError("the config has a scheduler but no scheduler_factory")
+        if any(model.ema_of is not None for model in config.models.values()):
+            raise NotImplementedError("ema_of nodes are not supported yet")
+        if hyperparameters is not None and len(hyperparameters) == 0:
+            raise ValueError("hyperparameters has no rows")
+        if hyperparameters is not None and "test" in _splits(config.recipe):
+            raise ValueError("an experiment with hyperparameters may not use test")
+        configs = (
+            [config]
+            if hyperparameters is None
+            else [config.with_values(row) for row in hyperparameters]
         )
 
-        return model_node
+        started_at = datetime.now(UTC)
+        experiment_dir = output_root / config.name / f"{started_at:%Y-%m-%d_%H-%M-%S}"
 
-    @staticmethod
-    def _build_data_module(
-        mappings: Mapping[str, Callable[..., DataModule]], config: DataConfig, seed: int
-    ) -> DataModule:
-        if config.type not in mappings:
-            raise ValueError(f"Data Module mapping not provided for {config.type}")
+        def trials() -> Iterator[Trial]:
+            for index, trial_config in enumerate(configs):
+                for seed in trial_config.seeds:
+                    yield cls._build_trial(
+                        trial_config,
+                        seed,
+                        experiment_dir / f"t{index:03d}_s{seed}",
+                        data_module=data_module,
+                        model_factories=model_factories,
+                        loss_factories=loss_factories,
+                        metric_factories=metric_factories,
+                        optimizer_factory=optimizer_factory,
+                        scheduler_factory=scheduler_factory,
+                        device=device,
+                        sinks=sinks,
+                    )
 
-        return mappings[config.type](
-            seed,
-            config.num_classes,
-            config.num_train,
-            config.num_val,
-            config.image_size,
-            config.batch_size,
-            config.num_workers,
-        )
-
-    @staticmethod
-    def build_loss_binding(
-        mappings: Mapping[str, Callable[..., nn.Module]], config: LossConfig
-    ) -> LossBinding:
-        if config.type not in mappings:
-            raise ValueError(f"Loss mapping not proivded for {config.type}")
-
-        loss = mappings[config.type]()
-
-        return LossBinding(config.name, loss, config.inputs, config.weight)
-
-    @staticmethod
-    def build_loss_composer(
-        mappings: Mapping[str, Callable[..., nn.Module]], config: list[LossConfig]
-    ) -> LossComposer:
-        loss_bindings = [
-            ExperimentBuilder.build_loss_binding(mappings, loss_config)
-            for loss_config in config
-        ]
-
-        return LossComposer(loss_bindings)
-
-    @staticmethod
-    def _build_metric(
-        mappings: Mapping[str, Callable[..., Metric]], config: MetricConfig
-    ) -> Metric:
-        if config.type not in mappings:
-            raise ValueError(f"Metric mapping not provided for {config.type}")
-
-        return mappings[config.type](**config.kwargs)
-
-    @staticmethod
-    def _build_metric_bindings(
-        mappings: Mapping[str, Callable[..., Metric]], config: list[MetricConfig]
-    ) -> list[MetricBinding]:
-        metric_bindings = [
-            MetricBinding(
-                metric_config.name,
-                ExperimentBuilder._build_metric(mappings, metric_config),
-                metric_config.inputs,
-            )
-            for metric_config in config
-        ]
-
-        return metric_bindings
-
-    @staticmethod
-    def _build_optimizer(
-        mappings: Mapping[str, Callable[..., Optimizer]],
-        config: OptimizerConfig,
-        parameters: Iterable[nn.Parameter],
-    ) -> Optimizer:
-        if config.name not in mappings:
-            raise ValueError(f"Optimizer mapping not provided for {config.name}")
-
-        optimizer = mappings[config.name](parameters, lr=config.lr)
-
-        return optimizer
-
-    @staticmethod
-    def _build_scheduler(
-        mappings: Mapping[str, Callable[..., LRScheduler]],
-        config: SchedulerConfig,
-        optimizer: Optimizer,
-        epochs: int,
-        train_len: int,
-    ) -> LRScheduler:
-        if config.name not in mappings:
-            raise ValueError(f"Scheduler mapping not provided for {config.name}")
-
-        scheduler = mappings[config.name](optimizer, T_max=epochs * train_len)
-
-        return scheduler
+        return Experiment(trials())
 
     @classmethod
     def build_from_yaml(
         cls,
         yaml_path: Path,
+        hyperparameters: HyperParameters | None = None,
         *,
-        hyperparameters: HyperparameterTable,
-        model_mappings: Mapping[str, Callable[..., nn.Module]],
-        data_module_mappings: Mapping[str, Callable[..., DataModule]],
-        preprocessing_mappings: Mapping[str, Callable[..., nn.Module]],
-        loss_mappings: Mapping[str, Callable[..., nn.Module]],
-        metric_mappings: Mapping[str, Callable[..., Metric]],
-        optimizer_mappings: Mapping[str, Callable[..., Optimizer]],
-        scheduler_mappings: Mapping[str, Callable[..., LRScheduler]],
+        data_module: DataModule,
+        model_factories: Mapping[str, Callable[..., nn.Module]],
+        loss_factories: Mapping[str, Callable[..., nn.Module]],
+        metric_factories: Mapping[str, Callable[..., Metric]],
+        optimizer_factory: Callable[..., Optimizer],
+        scheduler_factory: Callable[..., LRScheduler] | None = None,
+        device: str = "cpu",
+        sinks: Sequence[str] = ("console",),
+        output_root: Path = Path("runs"),
     ) -> Experiment:
-        # TODO: do something with hyperparameters
-        config = load_yaml_config(yaml_path)
-
-        models = [cls._build_model(model_mappings, config.model)]
-        data_module = cls._build_data_module(
-            data_module_mappings, config.data, config.seed
-        )
-        loss_composer = cls.build_loss_composer(loss_mappings, config.losses)
-        metric_bindings = cls._build_metric_bindings(metric_mappings, config.metrics)
-        optimizer = partial(
-            cls._build_optimizer, optimizer_mappings, config.training.optimizer
-        )
-        if config.training.scheduler is not None:
-            scheduler = partial(
-                cls._build_scheduler, scheduler_mappings, config.training.scheduler
-            )
-        else:
-            scheduler = None
-
-        return Experiment(
-            config,
-            models=models,
+        return cls.build(
+            _load_yaml_config(yaml_path),
+            hyperparameters,
             data_module=data_module,
-            loss_composer=loss_composer,
-            metric_bindings=metric_bindings,
-            optimizer=optimizer,
-            scheduler=scheduler,
+            model_factories=model_factories,
+            loss_factories=loss_factories,
+            metric_factories=metric_factories,
+            optimizer_factory=optimizer_factory,
+            scheduler_factory=scheduler_factory,
+            device=device,
+            sinks=sinks,
+            output_root=output_root,
         )
+
+    @classmethod
+    def _build_trial(
+        cls,
+        config: ExperimentConfig,
+        seed: int,
+        output_dir: Path,
+        *,
+        data_module: DataModule,
+        model_factories: Mapping[str, Callable[..., nn.Module]],
+        loss_factories: Mapping[str, Callable[..., nn.Module]],
+        metric_factories: Mapping[str, Callable[..., Metric]],
+        optimizer_factory: Callable[..., Optimizer],
+        scheduler_factory: Callable[..., LRScheduler] | None,
+        device: str,
+        sinks: Sequence[str],
+    ) -> Trial:
+        seed_everything(seed)  # before any factory, so weights depend on the seed
+        training = config.training
+        models = [
+            ModelNode(
+                name,
+                model_factories[name](**model.params),
+                inputs=model.inputs or [],
+                outputs=model.outputs or [],
+                frozen=model.frozen,
+            )
+            for name, model in config.models.items()
+        ]
+        losses = [
+            LossBinding(
+                name,
+                loss_factories[name](**loss.factory_params),
+                loss.inputs,
+                loss.weight,
+            )
+            for name, loss in config.losses.items()
+            if loss.weight > 0  # a zero weight removes the term entirely
+        ]
+        metrics = [
+            MetricBinding(name, metric_factories[name](**metric.params), metric.inputs)
+            for name, metric in config.metrics.items()
+        ]
+        scheduler_builder = None
+        if config.scheduler is not None and scheduler_factory is not None:
+            scheduler_builder = partial(scheduler_factory, **config.scheduler.params)
+
+        context = RunContext(
+            experiment_name=config.name,
+            config=config,
+            run_id=1_000_000_000 + secrets.randbelow(9_000_000_000),
+            run_dir=Path.cwd(),
+            output_dir=output_dir,
+            execution_graph=ExecutionGraph(
+                models, preflight_sample=_preflight_sample(data_module)
+            ),
+            trainer=Trainer(
+                device=device,
+                max_epochs=training.max_epochs,
+                max_steps=training.max_steps,
+                precision=training.precision,
+                accumulate_grad_batches=training.accumulate_grad_batches,
+                gradient_clip_norm=training.clip_grad_norm,
+                val_every_n_steps=training.val_every_n_steps,
+            ),
+            evaluator=Evaluator(),
+            output_router=OutputRouter(*_build_sinks(sinks, output_dir)),
+            data_module=data_module,
+            loss_composer=LossComposer(losses),
+            metric_bindings=metrics,
+            optimizer_builder=partial(optimizer_factory, **config.optimizer.params),
+            scheduler_builder=scheduler_builder,
+            started_at=datetime.now(UTC),
+        )
+
+        return Trial(context, Recipe([_build_stage(step) for step in config.recipe]))
+
+
+def _load_yaml_config(path: Path) -> ExperimentConfig:
+    with path.open("r") as yaml_file:
+        raw_config = yaml.safe_load(yaml_file)
+    if raw_config is None:
+        raise ValueError(f"{path} is empty YAML")
+
+    return ExperimentConfig.model_validate(raw_config)
+
+
+def _check_factories(
+    section: str, entries: Iterable[str], factories: Iterable[str]
+) -> None:
+    if set(entries) != set(factories):
+        missing = sorted(set(entries) - set(factories))
+        extra = sorted(set(factories) - set(entries))
+        raise ValueError(
+            f"{section}: every entry needs exactly one factory "
+            f"(missing {missing}, no entry for {extra})"
+        )
+
+
+def _preflight_sample(data_module: DataModule) -> Batch:
+    data_module.setup("fit")
+    return next(iter(data_module.train_dataloader()))
+
+
+def _build_sinks(names: Sequence[str], output_dir: Path) -> list[OutputSink]:
+    sinks: list[OutputSink] = []
+    for name in names:
+        if name == "local":
+            sinks.append(LocalFileSink(output_dir))
+        elif name == "console":
+            sinks.append(ConsoleSink())
+        else:
+            raise ValueError(f"Incorrect sink type {name}")
+    return sinks
+
+
+def _splits(recipe: Iterable[RecipeStep]) -> set[str]:
+    splits: set[str] = set()
+    for step in recipe:
+        match step:
+            case FitStep(fit=fit):
+                splits.update({fit.train_split, fit.val_split or fit.train_split})
+            case EvaluateStep(evaluate=evaluate):
+                splits.add(evaluate.split)
+            case BenchmarkStep():
+                pass
+    return splits
+
+
+def _build_stage(step: RecipeStep) -> Stage:
+    match step:
+        case FitStep(fit=fit):
+            return FitStage(fit.name, fit.train_split, fit.val_split)
+        case EvaluateStep(evaluate=evaluate):
+            return EvaluateStage(evaluate.name, evaluate.split)
+        case BenchmarkStep(benchmark=benchmark):
+            return BenchmarkStage(benchmark.name)
