@@ -174,9 +174,7 @@ def test_save_checkpoint_writes_the_fit_state_and_the_deployable_weights(
     assert fit["optimizer_state_dict"] == optimizer.state_dict()
     # The student alone, loading strictly into a fresh module
     fresh = classifier()
-    fresh.load_state_dict(
-        torch.load(paths["student"], weights_only=True)
-    )
+    fresh.load_state_dict(torch.load(paths["student"], weights_only=True))
     assert_same_weights(fresh.state_dict(), student.module.state_dict())
     # No temporary files left behind
     assert sorted(path.name for path in (tmp_path / "artifacts").iterdir()) == [
