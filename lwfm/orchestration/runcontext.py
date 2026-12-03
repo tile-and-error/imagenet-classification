@@ -1,7 +1,11 @@
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
 from pathlib import Path
+
+from torch import nn
+from torch.optim import Optimizer
+from torch.optim.lr_scheduler import LRScheduler
 
 from lwfm.core.config import ExperimentConfig
 from lwfm.core.graph import ExecutionGraph
@@ -29,7 +33,8 @@ class RunContext:
     loss_composer: LossComposer
     metric_bindings: list[MetricBinding]
 
-    optimizer_builder: partial
-    scheduler_builder: partial | None
+    # Builders, not instances: each fit stage gets fresh optimizer state
+    optimizer_builder: Callable[[Iterable[nn.Parameter]], Optimizer]
+    scheduler_builder: Callable[[Optimizer], LRScheduler] | None
 
     started_at: datetime
