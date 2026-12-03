@@ -164,22 +164,22 @@ def test_save_checkpoint_writes_the_fit_state_and_the_deployable_weights(
         "teacher", classifier(), inputs="inputs.image", outputs="z", frozen=True
     )
     graph = ExecutionGraph([student, teacher])
-    save_checkpoint(
+    paths = save_checkpoint(
         tmp_path, graph, optimizer, epoch=3, global_step=12, deployed_nodes=["student"]
     )
 
-    fit = torch.load(tmp_path / "artifacts/fit_last.pt", weights_only=True)
+    fit = torch.load(paths["state"], weights_only=True)
     assert (fit["epoch"], fit["global_step"]) == (3, 12)
     assert_same_weights(fit["model_state_dict"], graph.state_dict())  # teacher too
     assert fit["optimizer_state_dict"] == optimizer.state_dict()
     # The student alone, loading strictly into a fresh module
     fresh = classifier()
     fresh.load_state_dict(
-        torch.load(tmp_path / "artifacts/model_weights.pt", weights_only=True)
+        torch.load(paths["student"], weights_only=True)
     )
     assert_same_weights(fresh.state_dict(), student.module.state_dict())
     # No temporary files left behind
     assert sorted(path.name for path in (tmp_path / "artifacts").iterdir()) == [
         "fit_last.pt",
-        "model_weights.pt",
+        "student_last.pt",
     ]

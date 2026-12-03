@@ -116,7 +116,7 @@ def improved(
     min_delta: float = 0.0,
 ) -> bool:
     """Check whether a new metric value is better than the previous best, given the
-      goal and a minimum"""
+    goal and a minimum"""
     if best is None:
         return True
     return value > best + min_delta if goal == "max" else value < best - min_delta
