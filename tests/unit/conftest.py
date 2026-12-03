@@ -18,6 +18,7 @@ from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.results.events import RunEvent
 from lwfm.results.sinks import OutputSink
+from lwfm.training import TrainingState
 
 K = 3  # classes in the training tests
 CE_READS = ["student.logits", "targets.class"]
@@ -124,6 +125,25 @@ def setup(
         [LossBinding("ce", nn.CrossEntropyLoss(), CE_READS, weight=weight)]
     )
     return node, ExecutionGraph([node]), loss, torch.optim.SGD(node.parameters(), lr=lr)
+
+
+def bare_state(
+    graph: ExecutionGraph,
+    loss: LossComposer,
+    optimizer: torch.optim.Optimizer,
+    sink: OutputSink | None = None,
+    metric_names: tuple[str, ...] = ("top1",),
+) -> TrainingState:
+    """A TrainingState for calling a callback's hooks directly, without a training
+    loop."""
+    return TrainingState(
+        graph=graph,
+        loss=loss,
+        optimizer=optimizer,
+        device=torch.device("cpu"),
+        output_sink=sink,
+        metric_names=metric_names,
+    )
 
 
 def accuracy() -> list[MetricBinding]:

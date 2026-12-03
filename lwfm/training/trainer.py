@@ -3,6 +3,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from math import isfinite
+from pathlib import Path
 
 import numpy as np  # a torchvision dependency, so always installed
 import torch
@@ -20,6 +21,7 @@ from lwfm.results.events import RunEvent
 from lwfm.results.sinks import OutputSink
 from lwfm.training.callbacks import Callback, check_callbacks
 from lwfm.training.state import (
+    Checkpoint,
     History,
     Precision,
     SchedulerInterval,
@@ -27,6 +29,8 @@ from lwfm.training.state import (
     StopReason,
     TrainingResult,
     TrainingState,
+    get_rng_state,
+    set_rng_state,
 )
 from lwfm.training.steps import AUTOCAST_DTYPES, default_step
 
@@ -52,6 +56,12 @@ class Trainer:
     With an output sink, `fit` first writes a `trainer/settings` message holding the
     loop settings, the torch seed and the optimizer, scheduler and callbacks, so
     every run records what it needs to be reproduced and compared.
+
+    `fit(..., resume_from=path)` carries on from a `last.pt` saved by
+    `ModelCheckpoint`, exactly where it stopped, even part-way through an epoch or
+    after a crash: the same weights, optimizer, scheduler, counters, callback state
+    and random generators. Limits stay totals, so a run of `max_steps=1000` saved at
+    step 400 trains 600 more. Resume with the same settings, data and callbacks.
     """
 
     def __init__(
@@ -113,6 +123,7 @@ class Trainer:
         scheduler_interval: SchedulerInterval | None = None,
         callbacks: Sequence[Callback] = (),
         output_sink: OutputSink | None = None,
+        resume_from: str | Path | None = None,
     ) -> TrainingResult:
         """Trains until a stopping condition is met, then returns the result."""
         # Every check runs before the first batch, so a mistake costs seconds, not a run
@@ -140,6 +151,15 @@ class Trainer:
             callbacks=callbacks,
             metric_names=tuple(binding.name for binding in metrics),
         )
+        # On the CPU, where the generators' states must be; load_state_dict moves the
+        # rest to the device
+        checkpoint: Checkpoint | None = (
+            None
+            if resume_from is None
+            else torch.load(resume_from, map_location="cpu", weights_only=True)
+        )
+        if checkpoint is not None:
+            state.load_state_dict(checkpoint)
         history: History = []
         curve_steps: list[int] = []  # the steps whose validation built the curves
         # Validation with this run's loader, metrics and curves; None without a loader
@@ -153,10 +173,19 @@ class Trainer:
 
         if output_sink is not None:
             settings = self._settings(
-                optimizer, scheduler, scheduler_interval, callbacks
+                optimizer, scheduler, scheduler_interval, callbacks, resume_from
             )
-            output_sink.write(RunEvent("message", "trainer/settings", settings, step=0))
+            output_sink.write(
+                RunEvent(
+                    "message", "trainer/settings", settings, step=state.global_step
+                )
+            )
         state.emit("on_fit_start")
+        if checkpoint is not None:
+            # After on_fit_start, which resets the callbacks
+            state.load_callback_states(checkpoint["callbacks"])
+            if state.rng is not None:
+                set_rng_state(state.rng, self.device)
         try:
             while self._stop_reason(state) is None:
                 epoch_completed = self._run_epoch(state, train_loader, validate)
@@ -202,10 +231,28 @@ class Trainer:
     ) -> bool:
         """One pass over the train loader. Returns False if training stopped part-way,
         in which case the epoch isn't counted."""
-        state.emit("on_epoch_start")
+        resuming_mid_epoch = state.batches_in_epoch > 0
+        if not resuming_mid_epoch:  # else it ran before the run was saved
+            state.emit("on_epoch_start")
         state.graph.train()  # frozen nodes (teachers) stay in eval mode
-        epoch_start_time, batch_count = time.perf_counter(), 0
-        for batch, is_last_batch in mark_last_batch(train_loader):
+        epoch_start_time, batch_count = time.perf_counter(), state.batches_in_epoch
+        batch_iterator = mark_last_batch(train_loader)
+        if resuming_mid_epoch:
+            # The loader draws its shuffle order as it starts, so restarting it from
+            # the epoch's first generator state gives the same order; skip the
+            # batches already trained on, then pick up the generators where they were
+            assert state.rng_at_epoch_start is not None and state.rng is not None
+            set_rng_state(state.rng_at_epoch_start, self.device)
+            for _ in range(state.batches_in_epoch):
+                if next(batch_iterator, None) is None:
+                    raise ValueError(
+                        f"resuming after batch {state.batches_in_epoch} of the epoch, "
+                        "but train_loader has fewer batches than when it was saved"
+                    )
+            set_rng_state(state.rng, self.device)
+        else:
+            state.rng_at_epoch_start = get_rng_state(self.device)
+        for batch, is_last_batch in batch_iterator:
             batch_count += 1
             state.is_last_batch = is_last_batch
             state.accumulated += 1
@@ -221,6 +268,9 @@ class Trainer:
                 if state.scheduler is not None and state.scheduler_interval == "step":
                     state.scheduler.step()
                 state.global_step += 1
+                # The point a resume starts from: just after this optimizer step
+                state.batches_in_epoch = batch_count
+                state.rng = get_rng_state(self.device)
             state.emit("on_step_end", step_output)
             if not optimizer_stepped:
                 continue
@@ -243,6 +293,7 @@ class Trainer:
         if state.scheduler is not None and state.scheduler_interval == "epoch":
             state.scheduler.step()
         state.epoch += 1
+        state.batches_in_epoch, state.rng = 0, get_rng_state(self.device)
         epoch_seconds = time.perf_counter() - epoch_start_time
         self._write_scalar(state, "train/epoch_seconds", epoch_seconds)
         state.emit("on_epoch_end")
@@ -280,16 +331,20 @@ class Trainer:
         curves: Sequence[CurveBinding],
     ) -> EvaluationResult:
         # The Evaluator logs eval/val/<metric> and <curve>, and restores the graph's
-        # train mode
-        return Evaluator().evaluate(
-            state.graph,
-            val_loader,
-            metrics,
-            curve_bindings=curves,
-            device=self.device,
-            output_sink=state.output_sink,
-            training_step=state.global_step,
-        )
+        # train mode. Its own generator states, so validating (whose loader draws a
+        # seed as it starts) never changes the training that follows: a resumed run
+        # skips the validation its checkpoint was saved after
+        fork_devices = [self.device] if self.device.type == "cuda" else []
+        with torch.random.fork_rng(fork_devices):
+            return Evaluator().evaluate(
+                state.graph,
+                val_loader,
+                metrics,
+                curve_bindings=curves,
+                device=self.device,
+                output_sink=state.output_sink,
+                training_step=state.global_step,
+            )
 
     def _check_step_used_helpers(self, state: TrainingState) -> None:
         """Refuses a custom step that bypassed `steps.backward` when it matters."""
@@ -331,6 +386,7 @@ class Trainer:
         scheduler: LRScheduler | None,
         scheduler_interval: SchedulerInterval | None,
         callbacks: Sequence[Callback],
+        resume_from: str | Path | None,
     ) -> JsonObject:
         """Everything needed to reproduce or compare this run, as JSON-safe values."""
         return {
@@ -354,6 +410,7 @@ class Trainer:
             "scheduler": None if scheduler is None else type(scheduler).__name__,
             "scheduler_interval": scheduler_interval,
             "callbacks": [type(callback).__name__ for callback in callbacks],
+            "resumed_from": None if resume_from is None else str(resume_from),
         }
 
     def _stop_reason(self, state: TrainingState) -> StopReason | None:
