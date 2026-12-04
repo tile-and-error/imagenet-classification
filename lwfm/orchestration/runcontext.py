@@ -21,11 +21,10 @@ from lwfm.training.trainer import Trainer
 
 RUN_RECORD_FILE = "experiment.json"
 
-# Built by each fit stage, as only then are its inputs known: a fresh optimizer over
-# the parameters it trains, and a scheduler over that optimizer, given how many
-# times the fit will step it (Trainer.scheduler_steps)
+# Builders, not instances: each fit stage gets a fresh optimizer over the parameters
+# it trains, and a scheduler over that optimizer
 type OptimizerFactory = Callable[[Iterable[nn.Parameter]], Optimizer]
-type SchedulerFactory = Callable[[Optimizer, int], LRScheduler]
+type SchedulerFactory = Callable[[Optimizer], LRScheduler]
 
 
 class RunRecord(BaseModel):
@@ -34,6 +33,7 @@ class RunRecord(BaseModel):
 
     run_id: int
     config: ExperimentConfig
+    seed: int
     completed_stages: list[str]
     resumed_from: Path | None
 
@@ -61,6 +61,7 @@ class RunContext:
     optimizer_builder: OptimizerFactory
     scheduler_builder: SchedulerFactory | None
 
+    seed: int
     started_at: datetime
 
     # When resuming: the folder of the run being carried on. Either way: every
@@ -72,6 +73,7 @@ class RunContext:
         record = RunRecord(
             run_id=self.run_id,
             config=self.config,
+            seed=self.seed,
             completed_stages=self.completed_stages,
             resumed_from=self.resumed_from,
         )

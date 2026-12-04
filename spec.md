@@ -3,18 +3,19 @@
 ## Purpose
 
 One YAML file describes one `lwfm` experiment: how user components are wired
-together, the value of every hyperparameter, the workflow, and optionally a
-search over hyperparameters. YAML is not an object-construction language and has
+together, the value of every hyperparameter, and the workflow. Which
+hyperparameter combinations to try is given in Python, not YAML (see
+[Hyperparameter combinations](#hyperparameter-combinations)). YAML is not an object-construction language and has
 no catalog: every model, loss, metric, optimizer and callback is built by a user
 factory registered in Python under the same name as its YAML entry.
 
 Two goals decide every rule below:
 
 1. **Descriptive and customisable.** Any hyperparameter of any user component can
-   be recorded and searched, without `lwfm` knowing what it means.
-2. **Easy to read.** The file reads top to bottom as one concrete run, followed by
-   a single `search:` section saying what varies. The expanded trial table is
-   always shown before anything runs.
+   be recorded and varied, without `lwfm` knowing what it means.
+2. **Easy to read.** The file reads top to bottom as one concrete run. What varies
+   is a table of combinations built in Python; the expanded trial table is always
+   shown before anything runs.
 
 An experiment fixes one architecture. Different architectures are different
 experiments (separate files), compared afterwards on validation results (see
@@ -77,26 +78,12 @@ objective:
 training:
   max_epochs: 90
   precision: bf16
-
-search:
-  product:
-    - values:
-        ce_only:
-          kd.weight: 0.0
-        logit_kd:
-          kd.weight: 0.5
-          kd.temperature: 4.0
-        soft_kd:
-          kd.weight: 1.0
-          kd.temperature: 2.0
-    - grid:
-        optimizer.lr: [0.1, 0.2]
-        student.dropout: [0.0, 0.1]
 ```
 
-Without `search:`, this is one run per seed. With it, it is `3 x 2 x 2 = 12`
-configurations, each run with 3 seeds: 36 runs. `recipe:` is omitted, so the
-[default recipe](#recipe-and-artifacts) runs.
+On its own, this is one run per seed. The combinations in
+[Hyperparameter combinations](#hyperparameter-combinations) make it
+`3 x 2 x 2 = 12` configurations, each run with 3 seeds: 36 runs. `recipe:` is
+omitted, so the [default recipe](#recipe-and-artifacts) runs.
 
 Factories matching this file:
 
@@ -173,7 +160,7 @@ Consequences:
   hyperparameter, make it a required keyword argument.
 - Library classes usually default everything (`nn.CrossEntropyLoss`,
   `torch.optim.SGD`), so they can be registered directly with no `params`. To
-  record or search one of their arguments, write a two-line factory such as
+  record or vary one of their arguments, write a two-line factory such as
   `make_ce` above.
 - An entry whose factory has no required arguments omits `params`.
 - Prefer keyword-only parameters (`*, dropout: float`), so the signature reads as
@@ -185,13 +172,13 @@ There are three deliberate exceptions:
 | --- | --- |
 | loss `weight` | Required in every loss's `params`; it is the loss's weight in the total, not a factory argument. A loss factory may not declare `weight`. |
 | `ema_of` node | `params` configure `lwfm`'s built-in EMA, whose only hyperparameter is `momentum`. |
-| metric `params` | Allowed, but may not be searched: how results are measured is not a hyperparameter. |
+| metric `params` | Allowed, but may not be set by a combination: how results are measured is not a hyperparameter. |
 
 ### Addresses
 
 Each hyperparameter has the short address `<entry>.<param>`: `student.dropout`,
-`kd.weight`, `optimizer.lr`. The same address is used in `search:`, in the trial
-table and in results. It is unambiguous because entry names are unique across
+`kd.weight`, `optimizer.lr`. The same address names a column of the
+hyperparameter combinations, of the trial table and of the results. It is unambiguous because entry names are unique across
 `models`, `losses`, `metrics` and `callbacks`, and `optimizer` and `scheduler`
 are reserved. Entry names cannot contain `.`.
 
@@ -211,11 +198,11 @@ are reserved. Entry names cannot contain `.`.
 | `objective` | yes | The metric that selects checkpoints and configurations. |
 | `training` | yes | Training-loop settings. |
 | `recipe` | no | Workflow stages; a default is used when omitted. |
-| `search` | no | Hyperparameter search. |
 
-There is no `outputs`, `runtime`, `data` or `deployed_nodes` section: the output
-directory comes from `name`, sinks and device are set in Python, the data module
-is supplied in Python, and deployment is a flag on a model. Unknown keys are
+There is no `outputs`, `runtime`, `data`, `deployed_nodes` or `search` section:
+the output directory comes from `name`, sinks and device are set in Python, the
+data module is supplied in Python, deployment is a flag on a model, and
+hyperparameter combinations are built in Python. Unknown keys are
 errors. Each run records its fully resolved configuration, defaults included.
 
 ### Models
@@ -321,13 +308,13 @@ objective:
 ```
 
 The objective is declared once and used twice: `fit` keeps the checkpoint where
-it is best (`fit.best`), and a search selects the configuration with the best
-mean across seeds. The split must be `val`.
+it is best (`fit.best`), and with hyperparameter combinations the configuration
+with the best mean across seeds is selected. The split must be `val`.
 
 ### Training
 
 `max_epochs`, `max_steps`, `val_every_n_steps`, `accumulate_grad_batches`,
-`clip_grad_norm` and `precision` are plain scalars. They cannot be searched,
+`clip_grad_norm` and `precision` are plain scalars. Combinations cannot set them,
 which keeps the training budget identical across runs.
 
 ## Recipe and artifacts
@@ -360,89 +347,49 @@ recipe:
   of an earlier stage. A split is a plain name (`split: val`).
 - `fit` always trains the graph built for the run and saves `best` and `last`
   weights for every deployed node.
-- An experiment with `search:` may not use the `test` split anywhere in its
-  recipe.
+- An experiment run with hyperparameter combinations may not use the `test`
+  split anywhere in its recipe.
 
-## Search
+## Hyperparameter combinations
 
-`search:` holds exactly one strategy. A strategy is a single-key mapping whose
-key is its type:
+Combinations are not part of the YAML. They are built in Python, with the table
+helpers in `lwfm.util.hyperparameters`, and passed to `ExperimentBuilder` as a
+`HyperParameters` table. Each column is an address; each row is one
+configuration, run once per seed. Without a table, the file runs as written.
 
-| Strategy | Shape | Meaning |
-| --- | --- | --- |
-| `grid` | `{address: [value, ...], ...}` | Cartesian product of independent value lists. |
-| `values` | `{id: {address: value, ...}, ...}` | Named sets of values that only make sense together. |
-| `product` | `[strategy, ...]` | Cartesian product of the child strategies' results. |
+```python
+from lwfm.orchestration.hyperparameters import HyperParameters
+from lwfm.util.hyperparameters import cartesian, grid
 
-Each resulting configuration replaces the base values at its addresses. Every
-address must already exist in the base `params`, so the file without `search:` is
-always a complete, runnable experiment.
-
-### `grid`
-
-Every combination is run, so use it only when every combination is meaningful:
-
-```yaml
-search:
-  grid:
-    optimizer.lr: [0.05, 0.1, 0.2]
-    student.dropout: [0.0, 0.1]
+kd = {"kd.weight": [0.0, 0.5, 1.0], "kd.temperature": [4.0, 4.0, 2.0]}
+rows = HyperParameters(
+    cartesian(kd, grid({"optimizer.lr": [0.1, 0.2], "student.dropout": [0.0, 0.1]}))
+)
+experiment = ExperimentBuilder.build_from_yaml(path, rows, ...)
 ```
 
-This gives `3 x 2 = 6` configurations. A hyperparameter whose value is a list
-takes a list of lists:
+Each row replaces the base values at its addresses. Every address must already
+exist in the base `params`, so the file is always a complete, runnable
+experiment.
 
-```yaml
-search:
-  grid:
-    student.widths: [[32, 64, 128], [64, 128, 256]]
-```
+| Helper | Rows of the result |
+| --- | --- |
+| `grid(axes)` | every combination of independent value lists |
+| `cartesian(*tables)` | every combination of the tables' rows |
+| `hstack(*tables)` | row `i` of every table side by side, for values that only make sense together |
+| `vstack(*tables)` | the first table's rows, then the next's, for hand-picked extra runs |
 
-### `values`
-
-One configuration per named choice. Use it for coupled values, which a grid would
-combine into meaningless pairs:
-
-```yaml
-search:
-  values:
-    ce_only:
-      kd.weight: 0.0
-    logit_kd:
-      kd.weight: 0.5
-      kd.temperature: 4.0
-    soft_kd:
-      kd.weight: 1.0
-      kd.temperature: 2.0
-```
-
-This gives 3 configurations, and the choice ID (`logit_kd`) appears in the trial
-table. Choices may set different addresses; an address a choice leaves out keeps
-its base value.
-
-### `product`
-
-Combines fixed ablations with independent grids:
-
-```yaml
-search:
-  product:
-    - values:
-        ce_only: {kd.weight: 0.0}
-        logit_kd: {kd.weight: 0.5, kd.temperature: 4.0}
-    - grid:
-        optimizer.lr: [0.1, 0.2]
-        student.dropout: [0.0, 0.1]
-```
-
-This gives `2 x 2 x 2 = 8` configurations. An address may appear in only one
-factor. Factors may themselves be `product`s, though a flat list is easier to
-read.
+- Use a grid only when every combination is meaningful. Coupled values, such as a
+  loss weight and its temperature, go side by side in one table (`kd` above), so
+  no row pairs a disabled loss with a temperature that has no effect.
+- A hyperparameter whose value is a list takes a list of lists:
+  `{"student.widths": [[32, 64, 128], [64, 128, 256]]}`.
+- An address may appear in only one table of a `cartesian` or `hstack`.
 
 ### Trial table
 
-Before anything runs, the search is expanded and shown as a table. Only columns
-that vary are tabulated; fixed values are listed once:
+Before anything runs, the combinations are expanded and shown as a table. Only
+columns that vary are tabulated; fixed values are listed once:
 
 ```
 kd_resnet18: 12 configs x 3 seeds = 36 runs
@@ -450,10 +397,10 @@ fixed:  ce.weight=1.0  ce.label_smoothing=0.1  student_ema.momentum=0.9999
         optimizer.weight_decay=5e-05
 seeds:  101 202 303
 
-trial  values    kd.weight  kd.temperature  optimizer.lr  student.dropout
-t000   ce_only   0.0        -               0.1           0.0
-t001   ce_only   0.0        -               0.1           0.1
-t002   ce_only   0.0        -               0.2           0.0
+trial  kd.weight  kd.temperature  optimizer.lr  student.dropout
+t000   0.0        -               0.1           0.0
+t001   0.0        -               0.1           0.1
+t002   0.0        -               0.2           0.0
 ...
 ```
 
@@ -461,27 +408,23 @@ When a loss's `weight` is 0, its other hyperparameters are shown as `-` and
 ignored, and configurations that become identical are merged; identical
 configurations never run twice. The same table, with seeds and metrics added, is
 written to `trials.csv`. It is meant to be queried with ordinary tools (pandas,
-polars, DuckDB); there is no query language.
-
-The YAML says which values can occur. An optional Python filter over the rows of
-this table, keyed by address, may remove combinations; it can never add values
-that are not in the file. Its output table is the record of what ran.
+polars, DuckDB); there is no query language. Rows can be filtered in Python
+before the table is passed in; the table passed in is the record of what ran.
 
 ### Validation
 
-A search is rejected for: an unknown address; an address outside `params`
-(wiring, `training`, `recipe`, `seeds`, or a whole entry); a searched metric
-parameter; an empty grid list or empty `values`; an address in two `product`
-factors; duplicate choice IDs; and any use of the `test` split.
+Combinations are rejected before anything is built for: an unknown address; an
+address outside `params` (wiring, `training`, `recipe`, `seeds`, or a whole
+entry); a metric parameter; an empty table; and any use of the `test` split.
 
 ### Selection
 
 For each configuration, the objective is averaged over seeds, and the best
 configuration is chosen by `objective.goal`. The result is written as
-`best.yaml`: the base file with the winning values substituted, `search:`
-removed, and `name: <name>_final`. To get the final result, add a test evaluation
-to its recipe and run it once. The test result confirms the selected
-hyperparameters; it must not feed back into the search.
+`best.yaml`: the base file with the winning values substituted and
+`name: <name>_final`. To get the final result, add a test evaluation to its
+recipe and run it once. The test result confirms the selected hyperparameters;
+it must not feed back into the choice of combinations.
 
 ## Outputs
 
@@ -491,8 +434,8 @@ Each invocation writes to `<root>/<name>/<started_at>/`, where `root` defaults t
 ```
 runs/kd_resnet18/2026-11-29_14-03-22/
   experiment.yaml          # the file as given
-  trials.csv               # one row per run: addresses, choice IDs, seed, metrics
-  best.yaml                # only with search:
+  trials.csv               # one row per run: addresses, seed, metrics
+  best.yaml                # only with hyperparameter combinations
   t000_s101/
     config.resolved.yaml
     manifest.json
@@ -505,7 +448,7 @@ data fingerprint, environment, source revision, events and artifact hashes.
 
 ## Parsing
 
-- Duplicate keys are errors, so two `values` choices cannot share an ID.
+- Duplicate keys are errors, so an entry cannot be defined twice.
 - Floats follow YAML 1.2, so `1e-3` is a float. (YAML 1.1 parsers such as PyYAML
   read it as a string.)
 - Unknown keys anywhere are errors.
@@ -539,7 +482,7 @@ varied backgrounds?**
   a default or a `partial`. The same factories serve every run.
 
 - **One file per architecture.** The CNN experiment treats the tile layout as a
-  hyperparameter; the ViT experiment has no tile layout to search:
+  hyperparameter; the ViT experiment has no tile layout to vary:
 
   ```yaml
   schema_version: 1
@@ -586,28 +529,31 @@ varied backgrounds?**
 
   training:
     max_epochs: 30
-
-  search:
-    product:
-      - values:
-          ce_only: {kd.weight: 0.0}
-          logit_kd: {kd.weight: 0.5, kd.temperature: 2.0}
-      - grid:
-          student.tile_layout: [centred_3x2, centred_2x1]
-          optimizer.lr: [0.0003, 0.001]
   ```
 
-  `kd_vit_text.yaml` is identical except for `name`, the student's `params`, and
-  the absence of `student.tile_layout` from the grid.
+  `kd_vit_text.yaml` is identical except for `name` and the student's `params`.
+
+- **Build the combinations in Python.** The KD choices are coupled, so they sit
+  side by side in one table; the rest is a grid:
+
+  ```python
+  kd = {"kd.weight": [0.0, 0.5], "kd.temperature": [2.0, 2.0]}
+  cnn_rows = HyperParameters(cartesian(kd, grid({
+      "student.tile_layout": ["centred_3x2", "centred_2x1"],
+      "optimizer.lr": [0.0003, 0.001],
+  })))
+  vit_rows = HyperParameters(cartesian(kd, grid({"optimizer.lr": [0.0003, 0.001]})))
+  ```
 
 - **Keep the baseline fair.** Same data module, augmentation, seeds, training
   budget, validation schedule, objective and output vocabulary for every student.
   If the CNN and ViT input representations differ materially, record that as part
   of the experiment rather than changing it quietly.
 
-- **Use `values` for coupled choices.** `ce_only` and `logit_kd` are named
-  candidates, so no configuration pairs disabled distillation with a KD
-  temperature.
+- **Keep coupled values in one table.** Putting `kd.weight` and `kd.temperature`
+  side by side means no configuration pairs disabled distillation with several
+  KD temperatures; the weight-0 rows differ only in an ignored value, so they are
+  merged.
 
 - **Read the result as a set of values.** Each experiment's `best.yaml` holds the
   winning tile layout, KD choice and learning rate together with all unchanged

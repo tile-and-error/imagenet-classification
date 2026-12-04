@@ -3,49 +3,68 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.cwd().parent))
 
+from collections.abc import Iterable
+from functools import partial
+
 import torch
 import torchvision.models
-
-## == START YOUR CONFIG HERE == ##
 from torch import nn
 from torchmetrics.classification import MulticlassAccuracy
+from torchvision.transforms import v2
 
-# Import required classes
 from experiments.datamodule.fakeclassification import FakeClassificationDataModule
 from lwfm.orchestration.builder import ExperimentBuilder
+from lwfm.orchestration.hyperparameters import HyperParameters
 
-# Define mappings for YAML File
-model_mappings = {"resnet18": torchvision.models.resnet18}
+## == START YOUR CONFIG HERE == ##
 
-data_module_mappings = {"fake_classification": FakeClassificationDataModule}
 
-preprocessing_mappings = {}  # Only required for custom preprocessing
+# Factories: one per YAML entry, keyed by entry name; required kwargs are its params
+def make_student() -> nn.Module:
+    normalize = v2.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    return nn.Sequential(normalize, torchvision.models.resnet18(num_classes=10))
 
-loss_mappings = {"cross_entropy": nn.CrossEntropyLoss}
 
-metric_mappings = {"topk_accuracy": MulticlassAccuracy}
+def make_sgd(parameters: Iterable[nn.Parameter], *, lr: float) -> torch.optim.SGD:
+    return torch.optim.SGD(parameters, lr=lr)
 
-optimizer_mappings = {"sgd": torch.optim.SGD}
 
-scheduler_mappings = {"cosine_annealing_lr": torch.optim.lr_scheduler.CosineAnnealingLR}
+model_factories = {"student": make_student}
+loss_factories = {"ce": nn.CrossEntropyLoss}
+metric_factories = {
+    "top1": partial(MulticlassAccuracy, num_classes=10, top_k=1, average="micro"),
+    "top5": partial(MulticlassAccuracy, num_classes=10, top_k=5, average="micro"),
+}
+
+# Data comes from Python, shared by every trial
+data_module = FakeClassificationDataModule(
+    seed=42,
+    num_classes=10,
+    num_train=32,
+    num_val=16,
+    image_size=(64, 64),
+    batch_size=8,
+)
+
+# One trial per row; names are <entry>.<param> addresses
+hyperparameters = HyperParameters({"optimizer.lr": [0.01, 0.001]})
 
 ## == END YOUR CONFIG HERE   == ##
 
-## == FOR NOTEBOOK USE ONLY == ##
-
 yaml_path = Path.cwd().parent / "configs/experiments/smoke.yaml"
 
-## == END NOTEBOOK USE ONLY == ##
-
-with ExperimentBuilder.build_from_yaml(
+experiment = ExperimentBuilder.build_from_yaml(
     yaml_path,
-    hyperparameters={},  # no hyperparameter table yet
-    model_mappings=model_mappings,
-    data_module_mappings=data_module_mappings,
-    preprocessing_mappings=preprocessing_mappings,
-    loss_mappings=loss_mappings,
-    metric_mappings=metric_mappings,
-    optimizer_mappings=optimizer_mappings,
-    scheduler_mappings=scheduler_mappings,
-) as experiment:
-    experiment.run()
+    hyperparameters,
+    data_module=data_module,
+    model_factories=model_factories,
+    loss_factories=loss_factories,
+    metric_factories=metric_factories,
+    optimizer_factory=make_sgd,
+    scheduler_factory=torch.optim.lr_scheduler.CosineAnnealingLR,
+    device="cpu",
+    sinks=["local", "console"],
+    output_root=Path.cwd().parent / "runs",
+)
+
+experiment.run()

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>19. Resuming a run</title>
+<title>20. Resuming a run</title>
 <link rel="stylesheet" href="assets/style.css">
 <link rel="stylesheet" media="(prefers-color-scheme: light)" href="assets/vendor/hljs-github.min.css">
 <link rel="stylesheet" media="(prefers-color-scheme: dark)" href="assets/vendor/hljs-github-dark.min.css">
@@ -15,7 +15,7 @@
 <main>
 <header class="top"><span><a href="../index.html">Docs</a> / <a href="index.html">lwfm tutorial</a></span><span data-slide-counter>19</span>
 <span><code class="t">torch</code> PyTorch &nbsp; <code class="l">lwfm</code> ours</span></header>
-<h1>19. Resuming a run</h1>
+<h1>20. Resuming a run</h1>
 
 <p class="lead">A cluster job can hit its time limit or crash. <code class="l">ModelCheckpoint</code> still writes <code>last.pt</code> when that happens (slide 17), and <code>fit(..., resume_from=...)</code> carries on from it exactly where training stopped, even part-way through an epoch.</p>
 <pre class="code"><code class="language-python">seed_everything(1)                                         # any seed: last.pt restores the weights and generators
@@ -40,20 +40,24 @@ result.global_step, result.epochs_completed</code></pre>
   <tr><td>each callback's <code>state_dict()</code></td><td><code>ModelCheckpoint</code> remembers its best score, <code>EarlyStopping</code> its count</td></tr>
 </table>
 <p class="muted">Resume with the same settings, data and callbacks it was saved with: a missing scheduler, different callbacks or a shorter loader fail before the first batch. The run's <code>trainer/settings</code> event records <code>resumed_from</code>. <code>LocalFileSink</code> refuses a directory that already holds a run, so the resumed run records to a new one.</p>
-<h3>Resuming an experiment</h3>
-<pre class="code"><code class="language-python">experiment = ExperimentBuilder.build_from_yaml(yaml_path, ...)   # lwfm: the same YAML and mappings
-experiment.resume(&quot;runs/2026-12-01_09-30-00_smoke_resnet18_1234567890&quot;)  # lwfm: the stopped run's folder</code></pre>
+<h3>Resuming a trial</h3>
+<pre class="code"><code class="language-python">trial = ExperimentBuilder.resume(                           # lwfm: one trial, built from its folder
+    Path(&quot;runs/smoke/2026-12-01_09-30-00/t001_s0&quot;),           # the stopped trial's folder
+    data_module=data_module, model_factories=model_factories, ...,  # the same data and factories as build()
+)
+with trial:
+    trial.run()</code></pre>
 <table>
-  <tr><th>The stopped run's folder holds</th><th>So <code class="l">resume</code></th></tr>
-  <tr><td><code>experiment.json</code>: its config and the stages it completed</td><td>refuses an edited config, naming each change; skips completed stages (a skipped fit still loads its weights)</td></tr>
-  <tr><td><code>checkpoints/last.pt</code></td><td>carries an unfinished fit on exactly, as above</td></tr>
+  <tr><th>The stopped trial's folder holds</th><th>So <code class="l">resume</code></th></tr>
+  <tr><td><code>experiment.json</code>: its config (hyperparameter row applied), seed and the stages it completed</td><td>rebuilds the trial with that config and seed; skips completed stages (a skipped fit still loads its weights); refuses a trial that completed every stage</td></tr>
+  <tr><td><code>checkpoints/&lt;fit&gt;/&lt;node&gt;/last.pt</code>, one folder per fit stage and deployed node</td><td>carries an unfinished fit on exactly, as above</td></tr>
 </table>
-<p class="muted">The resumed run writes a new folder, whose <code>experiment.json</code> records <code>resumed_from</code>, so it can be resumed in turn. <code>run()</code> and <code>resume()</code> train the models they were built with, so an <code class="l">Experiment</code> runs once: build a new one for each.</p>
-<div class="parts"><div class="part t"><h4>From PyTorch</h4><ul><li><code class="t">load_state_dict</code> — every part of <code>last.pt</code> is an ordinary state dict, loaded with <code class="t">torch.load(..., weights_only=True)</code>.</li></ul></div><div class="part l"><h4>From lwfm (ours)</h4><ul><li><code class="l">fit(..., resume_from=path)</code> — the only new argument.</li><li><code class="l">Experiment.resume(output_dir)</code> — the same for a whole run of stages.</li><li><code class="l">Callback.state_dict()</code> / <code class="l">load_state_dict()</code> — override both in a callback that learns something during a fit.</li></ul></div></div>
+<p class="muted">The resumed trial writes a new folder, <code>runs/&lt;name&gt;/&lt;now&gt;/&lt;the same trial folder name&gt;</code>, whose <code>experiment.json</code> records <code>resumed_from</code>, so it can be resumed in turn. The config comes from the record, not from the YAML, so an edited YAML cannot change a resumed trial; the factories are code, so give the ones the trial was built with.</p>
+<div class="parts"><div class="part t"><h4>From PyTorch</h4><ul><li><code class="t">load_state_dict</code> — every part of <code>last.pt</code> is an ordinary state dict, loaded with <code class="t">torch.load(..., weights_only=True)</code>.</li></ul></div><div class="part l"><h4>From lwfm (ours)</h4><ul><li><code class="l">fit(..., resume_from=path)</code> — the only new argument.</li><li><code class="l">ExperimentBuilder.resume(trial_dir, ...)</code> — the same for a whole trial of stages.</li><li><code class="l">Callback.state_dict()</code> / <code class="l">load_state_dict()</code> — override both in a callback that learns something during a fit.</li></ul></div></div>
 <div class="why"><strong>Why exact?</strong> A resumed run should end where an uninterrupted one would, or comparing runs means nothing. To make that hold, validation leaves the random generators as it found them, so a resumed run can skip the validation it was saved after. <code>tests/unit/test_checkpoint_resume.py</code> checks a resumed run matches an unbroken one weight for weight.</div>
 
 </main>
-<nav class="pager"><a rel="prev" href="18-settings-and-checks.html">← 18. Settings, sweeps and checks</a><span class="off">.</span></nav>
+<nav class="pager"><a rel="prev" href="19-hyperparameters.html">← 19. Hyperparameter tables</a><span class="off">.</span></nav>
 <script>hljs.highlightAll();</script>
 </body>
 </html>

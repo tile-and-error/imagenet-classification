@@ -1,9 +1,9 @@
-"""`Experiment.resume(output_dir)`: a run that stopped part-way, carried on in a new
-folder, must end as if it had never stopped. Each run here is a whole tiny
-experiment (fit, then evaluate) writing its folder in tmp_path. A killed job is
+"""`ExperimentBuilder.resume(trial_dir)`: a trial that stopped part-way, carried on in
+a new folder, must end as if it had never stopped. Each trial here is a whole tiny
+experiment (fit, then evaluate) writing its folder under tmp_path. A killed job is
 simulated by data that fails part-way."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -11,7 +11,9 @@ from typing import Literal
 
 import pytest
 import torch
+import yaml
 from torch import nn
+from torchmetrics.classification import MulticlassAccuracy
 
 from experiments.datamodule.fakeclassification import (
     FakeClassificationDataModule,
@@ -19,12 +21,13 @@ from experiments.datamodule.fakeclassification import (
 )
 from lwfm.core.config import ExperimentConfig
 from lwfm.core.types import Batch
-from lwfm.loss.losses import LossBinding, LossComposer
-from lwfm.orchestration.experiment import Experiment
+from lwfm.orchestration.builder import ExperimentBuilder
+from lwfm.orchestration.experiment import Trial
+from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.runcontext import RunRecord
 from lwfm.orchestration.stages import StageResult
 
-from conftest import CE_READS, K, accuracy, assert_same_weights, student
+from conftest import EXPERIMENT_YAML, K, assert_same_weights
 
 EPOCHS, SAMPLES, BATCH_SIZE, IMAGE_SIZE = 3, 16, 4, (2, 2)  # 4 batches per epoch
 
@@ -65,83 +68,43 @@ class TinyData(FakeClassificationDataModule):
             self.train_dataset = KilledAfter(reads=6 * BATCH_SIZE)
 
 
-def config(root: Path, lr: float) -> ExperimentConfig:
-    # Experiment is given built objects, so the names only need to validate
-    return ExperimentConfig.model_validate(
-        {
-            "name": "tiny",
-            "seed": 0,
-            "device": "cpu",
-            "model": {
-                "node": "student",
-                "inputs": "inputs.image",
-                "outputs": "logits",
-                "type": "test",
-                "name": "pooled_linear",
-                "num_classes": K,
-                "pretrained": False,
-            },
-            "data": {
-                "type": "tiny",
-                "num_classes": K,
-                "num_train": SAMPLES,
-                "num_val": SAMPLES,
-                "image_size": list(IMAGE_SIZE),
-                "batch_size": BATCH_SIZE,
-                "num_workers": 0,
-            },
-            "losses": [{"name": "ce", "type": "ce", "inputs": CE_READS, "weight": 1.0}],
-            "metrics": [
-                {"name": "top1", "type": "accuracy", "inputs": CE_READS, "kwargs": {}}
-            ],
-            "training": {
-                "optimizer": {"name": "sgd", "lr": lr},
-                "max_epochs": EPOCHS,
-                "max_steps": 1000,
-            },
-            "recipe": {
-                "stages": [
-                    {"name": "fit", "type": "fit"},
-                    {"name": "eval", "type": "evaluate", "split": "val"},
-                ]
-            },
-            "outputs": {"root": str(root), "sinks": ["local"]},
-            "deployment": {"node": "student"},
-        }
+def config() -> ExperimentConfig:
+    raw = yaml.safe_load(EXPERIMENT_YAML) | {
+        "training": {"max_epochs": EPOCHS, "max_steps": 1000},
+        "recipe": [
+            {"fit": {}},
+            {"evaluate": {"weights": "fit.last", "split": "val"}},
+        ],
+    }
+    return ExperimentConfig.model_validate(raw)
+
+
+def student(init_seed: int, *, hidden: int) -> nn.Module:
+    # Reseeded here, so a resumed trial starts from other weights and random
+    # numbers: only what the trial's folder holds can make it end the same
+    torch.manual_seed(init_seed)
+    return nn.Sequential(
+        nn.Flatten(),
+        nn.Dropout(0.5),
+        nn.Linear(12, hidden),
+        nn.ReLU(),
+        nn.Linear(hidden, K),
     )
 
 
-def experiment(
-    root: Path, crash: Crash = None, lr: float = 0.1, seed: int = 0
-) -> Experiment:
-    """A tiny experiment writing its runs in `root`. `seed` sets the initial weights
-    and the random numbers training draws (shuffling and dropout)."""
-    torch.manual_seed(seed)
-    # Pooled first, as Experiment checks the graph on 96x96 images
-    module = nn.Sequential(
-        nn.AdaptiveAvgPool2d(2), nn.Flatten(), nn.Dropout(0.5), nn.Linear(12, K)
-    )
-    return Experiment(
-        config(root, lr),
-        models=[student(module)],
-        data_module=TinyData(crash),
-        loss_composer=LossComposer(
-            [LossBinding("ce", nn.CrossEntropyLoss(), CE_READS, 1.0)]
-        ),
-        metric_bindings=accuracy(),
-        optimizer=partial(torch.optim.SGD, lr=lr, momentum=0.9),
-    )
+LOSSES = {"ce": nn.CrossEntropyLoss}
+METRICS = {"top1": partial(MulticlassAccuracy, K, average="micro")}
+SGD = partial(torch.optim.SGD, momentum=0.9)
 
 
 @dataclass
 class Run:
-    experiment: Experiment
+    trial: Trial
     results: list[StageResult]  # of the stages it ran; none if it was killed
 
     @property
     def output_dir(self) -> Path:
-        assert self.experiment.context is not None
-        return self.experiment.context.output_dir
+        return self.trial.context.output_dir
 
     @property
     def record(self) -> RunRecord:
@@ -152,65 +115,86 @@ class Run:
         return [result.measurements for result in self.results]
 
 
-def results_or_killed(
-    call: Callable[[], list[StageResult]], crash: Crash
-) -> list[StageResult]:
-    if crash is None:
-        return call()
-    with pytest.raises(RuntimeError, match="job killed"):
-        call()
-    return []
+def run(trial: Trial, crash: Crash) -> Run:
+    with trial:
+        if crash is None:
+            return Run(trial, trial.run())
+        with pytest.raises(RuntimeError, match="job killed"):
+            trial.run()
+    return Run(trial, [])
 
 
-def start(root: Path, crash: Crash = None) -> Run:
-    new = experiment(root, crash)
-    return Run(new, results_or_killed(new.run, crash))
-
-
-def resume(run: Run, crash: Crash = None) -> Run:
-    # Another seed, so only what the run's folder holds can make it end the same
-    resumed = experiment(run.output_dir.parent, crash, seed=1)
-    return Run(
-        resumed, results_or_killed(lambda: resumed.resume(run.output_dir), crash)
+def start(root: Path, crash: Crash = None, rows: HyperParameters | None = None) -> Run:
+    experiment = ExperimentBuilder.build(
+        config(),
+        rows,
+        data_module=TinyData(crash),
+        model_factories={"student": partial(student, 0)},
+        loss_factories=LOSSES,
+        metric_factories=METRICS,
+        optimizer_factory=SGD,
+        sinks=["local"],
+        output_root=root,
     )
+    return run(next(experiment), crash)
+
+
+def resumed(trial_dir: Path, root: Path, crash: Crash = None) -> Trial:
+    return ExperimentBuilder.resume(
+        trial_dir,
+        data_module=TinyData(crash),
+        model_factories={"student": partial(student, 1)},
+        loss_factories=LOSSES,
+        metric_factories=METRICS,
+        optimizer_factory=SGD,
+        sinks=["local"],
+        output_root=root,
+    )
+
+
+def resume(run_: Run, root: Path, crash: Crash = None) -> Run:
+    return run(resumed(run_.output_dir, root, crash), crash)
 
 
 @pytest.fixture
 def unbroken(tmp_path: Path) -> Run:
-    return start(tmp_path)
+    return start(tmp_path / "unbroken")
 
 
 @pytest.fixture
 def killed_in_fit(tmp_path: Path) -> Run:
-    return start(tmp_path, crash="fit")
+    return start(tmp_path / "killed_in_fit", crash="fit")
 
 
 @pytest.fixture
 def killed_in_evaluate(tmp_path: Path) -> Run:
-    return start(tmp_path, crash="evaluate")
+    return start(tmp_path / "killed_in_evaluate", crash="evaluate")
 
 
-# --- what a run leaves behind ---------------------------------------------------
+# --- what a trial leaves behind -------------------------------------------------
 
 
-def test_a_run_leaves_a_folder_it_can_be_resumed_from(unbroken: Run) -> None:
+def test_a_trial_leaves_a_folder_it_can_be_resumed_from(unbroken: Run) -> None:
     files = [p.relative_to(unbroken.output_dir) for p in unbroken.output_dir.rglob("*")]
     assert sorted(str(path) for path in files) == [
         "checkpoints",
-        "checkpoints/last.pt",  # for an unfinished fit
-        "checkpoints/last_weights.pt",
+        "checkpoints/fit",
+        "checkpoints/fit/student",
+        "checkpoints/fit/student/last.pt",  # for an unfinished fit
+        "checkpoints/fit/student/last_weights.pt",
         "events.jsonl",
-        "experiment.json",  # the config, and the stages completed
+        "experiment.json",  # the config, seed and stages completed
         "manifest.json",
         "status.json",
         "summary.json",
     ]
-    assert unbroken.record.config == unbroken.experiment.config
+    assert unbroken.record.config == config()
+    assert unbroken.record.seed == 0
     assert unbroken.record.completed_stages == ["fit", "evaluate"]
     assert unbroken.record.resumed_from is None
 
 
-def test_a_killed_run_records_the_stages_it_completed(
+def test_a_killed_trial_records_the_stages_it_completed(
     killed_in_fit: Run, killed_in_evaluate: Run
 ) -> None:
     assert killed_in_fit.record.completed_stages == []
@@ -218,55 +202,62 @@ def test_a_killed_run_records_the_stages_it_completed(
     assert '"failed"' in (killed_in_fit.output_dir / "status.json").read_text()
 
 
-# --- resuming ends as if the run never stopped ----------------------------------
+# --- resuming ends as if the trial never stopped --------------------------------
 
 
 def test_a_killed_fit_carries_on_where_it_stopped(
-    unbroken: Run, killed_in_fit: Run
+    unbroken: Run, killed_in_fit: Run, tmp_path: Path
 ) -> None:
-    resumed = resume(killed_in_fit)
+    carried_on = resume(killed_in_fit, tmp_path / "resumed")
 
-    assert_same_weights(resumed.experiment.pipeline, unbroken.experiment.pipeline)
+    assert_same_weights(
+        carried_on.trial.context.execution_graph, unbroken.trial.context.execution_graph
+    )
     # Fit's totals (steps, epochs) and evaluate's metrics, as if never killed
-    assert resumed.measurements == unbroken.measurements
-    assert resumed.record.completed_stages == ["fit", "evaluate"]
-    assert resumed.record.resumed_from == killed_in_fit.output_dir
+    assert carried_on.measurements == unbroken.measurements
+    assert carried_on.record.completed_stages == ["fit", "evaluate"]
+    assert carried_on.record.resumed_from == killed_in_fit.output_dir
 
 
 def test_a_completed_fit_is_not_run_again(
-    unbroken: Run, killed_in_evaluate: Run
+    unbroken: Run, killed_in_evaluate: Run, tmp_path: Path
 ) -> None:
-    resumed = resume(killed_in_evaluate)
+    carried_on = resume(killed_in_evaluate, tmp_path / "resumed")
 
     # Only evaluate ran, on the weights fit ended with
-    assert resumed.measurements == unbroken.measurements[1:]
-    assert_same_weights(resumed.experiment.pipeline, unbroken.experiment.pipeline)
+    assert carried_on.measurements == unbroken.measurements[1:]
+    assert_same_weights(
+        carried_on.trial.context.execution_graph, unbroken.trial.context.execution_graph
+    )
     # Its folder holds the checkpoints too, so it can be resumed in turn
-    assert (resumed.output_dir / "checkpoints/last.pt").exists()
+    assert (carried_on.output_dir / "checkpoints/fit/student/last.pt").exists()
 
 
-def test_a_resumed_run_can_itself_be_resumed(unbroken: Run, killed_in_fit: Run) -> None:
-    killed_again = resume(killed_in_fit, crash="evaluate")
-    resumed = resume(killed_again)
+def test_a_resumed_trial_can_itself_be_resumed(
+    unbroken: Run, killed_in_fit: Run, tmp_path: Path
+) -> None:
+    killed_again = resume(killed_in_fit, tmp_path / "first", crash="evaluate")
+    carried_on = resume(killed_again, tmp_path / "second")
 
-    assert resumed.measurements == unbroken.measurements[1:]
-    assert_same_weights(resumed.experiment.pipeline, unbroken.experiment.pipeline)
+    assert carried_on.measurements == unbroken.measurements[1:]
+    assert_same_weights(
+        carried_on.trial.context.execution_graph, unbroken.trial.context.execution_graph
+    )
+
+
+def test_a_trial_resumes_with_the_row_it_ran(tmp_path: Path) -> None:
+    killed = start(
+        tmp_path / "sweep", crash="fit", rows=HyperParameters({"optimizer.lr": [0.05]})
+    )
+
+    with resumed(killed.output_dir, tmp_path / "resumed") as trial:
+        assert trial.context.config.optimizer.params["lr"] == 0.05
+        assert trial.context.seed == 0
 
 
 # --- refused --------------------------------------------------------------------
 
 
-def test_resuming_with_an_edited_config_is_refused(killed_in_fit: Run) -> None:
-    edited = experiment(killed_in_fit.output_dir.parent, lr=0.05)
-    with pytest.raises(ValueError, match="training.optimizer.lr: 0.1 -> 0.05"):
-        edited.resume(killed_in_fit.output_dir)
-
-
-def test_resuming_a_finished_run_is_refused(unbroken: Run) -> None:
+def test_resuming_a_finished_trial_is_refused(unbroken: Run, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="nothing to resume"):
-        experiment(unbroken.output_dir.parent).resume(unbroken.output_dir)
-
-
-def test_an_experiment_runs_once(unbroken: Run) -> None:
-    with pytest.raises(RuntimeError, match="runs once"):
-        unbroken.experiment.run()
+        resumed(unbroken.output_dir, tmp_path / "resumed")
