@@ -77,10 +77,6 @@ def test_uneven_columns_raise(table: HyperparameterTable) -> None:
         HyperParameters(table)
 
 
-def test_concat() -> None:
-    pass
-
-
 def test_hstack() -> None:
     assert hstack({"a": [1, 2]}, {"b": ["x", "y"], "c": [3, 4]}) == {
         "a": [1, 2],
