@@ -4,19 +4,27 @@ from typing import Self
 
 from lwfm.orchestration.recipe import Recipe
 from lwfm.orchestration.runcontext import RunContext
+from lwfm.orchestration.stages import StageResult
 from lwfm.results.events import RunEvent, RunStatus
 
 
 class Trial:
+    """One config and seed, run through the recipe in its own output folder, which
+    holds `experiment.json` (its config and completed stages) so it can be resumed:
+    see `ExperimentBuilder.resume`."""
+
     def __init__(self, context: RunContext, recipe: Recipe) -> None:
         self.context = context
         self.recipe = recipe
 
-    def run(self) -> None:
+    def run(self) -> list[StageResult]:
+        """The results of the stages it ran, not those restored from a resumed run."""
         status: RunStatus = "failed"
+        self.context.save_record()  # before any stage, so even an early crash resumes
         try:
-            self.recipe.execute(self.context)
+            results = self.recipe.execute(self.context)
             status = "completed"
+            return results
 
         except KeyboardInterrupt:
             status = "interrupted"

@@ -26,7 +26,7 @@ from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.orchestration.experiment import Experiment, Trial
 from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.recipe import Recipe
-from lwfm.orchestration.runcontext import RunContext
+from lwfm.orchestration.runcontext import RunContext, RunRecord
 from lwfm.orchestration.stages import BenchmarkStage, EvaluateStage, FitStage, Stage
 from lwfm.results.router import OutputRouter
 from lwfm.results.sinks import ConsoleSink, LocalFileSink, OutputSink
@@ -57,13 +57,9 @@ class ExperimentBuilder:
         `hyperparameters`, the config runs as written. Factories are keyed by
         entry name and called with the entry's `params`.
         """
-        _check_factories("models", config.models, model_factories)
-        _check_factories("losses", config.losses, loss_factories)
-        _check_factories("metrics", config.metrics, metric_factories)
-        if config.scheduler is not None and scheduler_factory is None:
-            raise ValueError("the config has a scheduler but no scheduler_factory")
-        if any(model.ema_of is not None for model in config.models.values()):
-            raise NotImplementedError("ema_of nodes are not supported yet")
+        _check_buildable(
+            config, model_factories, loss_factories, metric_factories, scheduler_factory
+        )
         if hyperparameters is not None and len(hyperparameters) == 0:
             raise ValueError("hyperparameters has no rows")
         if hyperparameters is not None and "test" in _splits(config.recipe):
@@ -127,6 +123,58 @@ class ExperimentBuilder:
         )
 
     @classmethod
+    def resume(
+        cls,
+        trial_dir: Path,
+        *,
+        data_module: DataModule,
+        model_factories: Mapping[str, Callable[..., nn.Module]],
+        loss_factories: Mapping[str, Callable[..., nn.Module]],
+        metric_factories: Mapping[str, Callable[..., Metric]],
+        optimizer_factory: Callable[..., Optimizer],
+        scheduler_factory: Callable[..., LRScheduler] | None = None,
+        device: str = "cpu",
+        sinks: Sequence[str] = ("console",),
+        output_root: Path = Path("runs"),
+    ) -> Trial:
+        """Carries on the trial that wrote `trial_dir`, with the config and seed it
+        recorded, in a new folder: stages it completed are restored rather than run
+        again, and an unfinished fit carries on exactly from its last checkpoint.
+        The factories must build what they built for that trial."""
+        record = RunRecord.load(trial_dir)
+        config = record.config
+        _check_buildable(
+            config, model_factories, loss_factories, metric_factories, scheduler_factory
+        )
+        if len(record.completed_stages) == len(config.recipe):
+            raise ValueError(f"{trial_dir} completed every stage: nothing to resume")
+        started_at = datetime.now(UTC)
+        output_dir = (
+            output_root
+            / config.name
+            / f"{started_at:%Y-%m-%d_%H-%M-%S}"
+            / trial_dir.name
+        )
+        if output_dir.exists():  # e.g. resumed within a second of being written
+            raise FileExistsError(f"{output_dir} exists")
+
+        return cls._build_trial(
+            config,
+            record.seed,
+            output_dir,
+            data_module=data_module,
+            model_factories=model_factories,
+            loss_factories=loss_factories,
+            metric_factories=metric_factories,
+            optimizer_factory=optimizer_factory,
+            scheduler_factory=scheduler_factory,
+            device=device,
+            sinks=sinks,
+            resumed_from=trial_dir,
+            completed_stages=record.completed_stages,
+        )
+
+    @classmethod
     def _build_trial(
         cls,
         config: ExperimentConfig,
@@ -141,6 +189,8 @@ class ExperimentBuilder:
         scheduler_factory: Callable[..., LRScheduler] | None,
         device: str,
         sinks: Sequence[str],
+        resumed_from: Path | None = None,
+        completed_stages: Sequence[str] = (),
     ) -> Trial:
         seed_everything(seed)  # before any factory, so weights depend on the seed
         training = config.training
@@ -197,7 +247,10 @@ class ExperimentBuilder:
             metric_bindings=metrics,
             optimizer_builder=partial(optimizer_factory, **config.optimizer.params),
             scheduler_builder=scheduler_builder,
+            seed=seed,
             started_at=datetime.now(UTC),
+            resumed_from=resumed_from,
+            completed_stages=list(completed_stages),
         )
 
         return Trial(context, Recipe([_build_stage(step) for step in config.recipe]))
@@ -210,6 +263,22 @@ def _load_yaml_config(path: Path) -> ExperimentConfig:
         raise ValueError(f"{path} is empty YAML")
 
     return ExperimentConfig.model_validate(raw_config)
+
+
+def _check_buildable(
+    config: ExperimentConfig,
+    model_factories: Mapping[str, Callable[..., nn.Module]],
+    loss_factories: Mapping[str, Callable[..., nn.Module]],
+    metric_factories: Mapping[str, Callable[..., Metric]],
+    scheduler_factory: Callable[..., LRScheduler] | None,
+) -> None:
+    _check_factories("models", config.models, model_factories)
+    _check_factories("losses", config.losses, loss_factories)
+    _check_factories("metrics", config.metrics, metric_factories)
+    if config.scheduler is not None and scheduler_factory is None:
+        raise ValueError("the config has a scheduler but no scheduler_factory")
+    if any(model.ema_of is not None for model in config.models.values()):
+        raise NotImplementedError("ema_of nodes are not supported yet")
 
 
 def _check_factories(

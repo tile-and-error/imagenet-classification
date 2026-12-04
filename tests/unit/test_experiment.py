@@ -151,7 +151,7 @@ def test_run_completes_and_closes_every_trial(factories: Factories) -> None:
     for run in runs:
         assert status(run) == "completed"
         assert (run / "summary.json").exists()  # written when the trial closes
-        assert (run / "artifacts/student_last.pt").exists()
+        assert (run / "checkpoints/fit/student/last_weights.pt").exists()
 
 
 def test_each_fit_stage_gets_a_fresh_optimizer(factories: Factories) -> None:

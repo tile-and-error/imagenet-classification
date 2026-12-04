@@ -52,7 +52,7 @@ checkpoint/last_weights -> checkpoints/last_weights.pt at step 60</pre>
   <tr><th>File</th><th>Holds</th><th>Written</th></tr>
   <tr><td><code>checkpoints/best.pt</code></td><td>the student's weights only (<code>deployable_model("student").state_dict()</code>)</td><td>whenever <code>monitored_metric</code> improves; only if one is given</td></tr>
   <tr><td><code>checkpoints/last_weights.pt</code></td><td>the student's final weights only, in the same form as <code>best.pt</code></td><td>when training ends, including after Ctrl-C</td></tr>
-  <tr><td><code>checkpoints/last.pt</code></td><td>the full training state: graph, optimizer, scheduler, counters, random generators (for <a href="19-resuming.html">resuming</a>)</td><td>when training ends, including after Ctrl-C</td></tr>
+  <tr><td><code>checkpoints/last.pt</code></td><td>the full training state: graph, optimizer, scheduler, counters, random generators (for <a href="20-resuming.html">resuming</a>)</td><td>when training ends, including after Ctrl-C</td></tr>
 </table>
 
 <h3>Loading the model back</h3>

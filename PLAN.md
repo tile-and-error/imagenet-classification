@@ -885,7 +885,7 @@ python -m lwfm.run --config configs/experiments/imagenet100_resnet18.yaml
 
 # Single-image inference from a trained checkpoint; no Recipe or Experiment.
 python -m lwfm.infer \
-  --checkpoint runs/<run_id>/artifacts/fit_last.pt \
+  --checkpoint runs/<run_id>/checkpoints/last_weights.pt \
   --config runs/<run_id>/config.resolved.yaml \
   --image /path/to/image.jpg
 ```
@@ -904,9 +904,10 @@ runs/
     ├── status.json            # running | completed | failed | interrupted
     ├── events.jsonl           # appended during training
     ├── summary.json           # final metrics and benchmark summary
-    ├── artifacts/
-    │   ├── fit_last.pt        # training state
-    │   └── model_weights.pt   # deployable model weights only
+    ├── experiment.json        # config, completed stages, resumed_from (for resuming)
+    ├── checkpoints/
+    │   ├── last.pt            # training state
+    │   └── last_weights.pt    # deployable model weights only
     ├── benchmarks/
     │   └── model_latency.json
     └── logs/
@@ -916,7 +917,7 @@ runs/
 - The name includes a UTC timestamp, a readable name, Slurm IDs when present, and a random suffix so parallel jobs never collide.
 - `manifest.json`: run ID, config/schema version, Python/PyTorch/torchvision/torchmetrics versions, machine and accelerator, dataset root, manifest hashes and class map, seed, phase, precision, source checkpoints.
 - Write `status.json` as `running` before the first stage; set the final status in a `finally` block; keep the traceback on failure; flush and close sinks.
-- `fit_last.pt` holds model, optimizer and counters. The separate `model_weights.pt` stops training-state size being mistaken for model size. Write checkpoints to a temporary file and rename, so a crash cannot leave a half-written file.
+- `last.pt` holds model, optimizer and counters. The separate `last_weights.pt` stops training-state size being mistaken for model size. Write checkpoints to a temporary file and rename, so a crash cannot leave a half-written file.
 - Later, every transform produces a **new referenced artifact** and records which artifact it came from.
 
 ### 6.5 Phase 1 acceptance tests

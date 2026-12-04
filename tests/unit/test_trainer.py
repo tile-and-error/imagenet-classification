@@ -24,7 +24,7 @@ from lwfm.training import (
     seed_everything,
 )
 from lwfm.training.callbacks import HOOKS
-from lwfm.training.state import StopReason
+from lwfm.training.state import SchedulerInterval, StopReason
 from lwfm.training.trainer import json_safe_values
 
 from conftest import (
@@ -327,6 +327,39 @@ def test_scheduler_stepped_per_epoch() -> None:
         scheduler_interval="epoch",
     )
     assert optimizer.param_groups[0]["lr"] == 0.25
+
+
+@pytest.mark.parametrize("interval", ["step", "epoch"])
+@pytest.mark.parametrize(
+    ("max_epochs", "max_steps", "accumulate"),
+    [(3, None, 1), (3, 6, 1), (None, 6, 1), (3, None, 3)],
+    ids=["epochs", "steps_first", "steps_only", "accumulating"],
+)
+def test_scheduler_steps_counts_the_steps_fit_takes(
+    interval: SchedulerInterval,
+    max_epochs: int | None,
+    max_steps: int | None,
+    accumulate: int,
+) -> None:
+    # With 4 batches per epoch: e.g. max_steps=6 ends part-way through epoch 2, and
+    # accumulating 3 batches makes 2 optimizer steps per epoch (3 batches, then 1)
+    trainer = Trainer(
+        device="cpu",
+        max_epochs=max_epochs,
+        max_steps=max_steps,
+        accumulate_grad_batches=accumulate,
+    )
+    _, graph, loss, optimizer = setup()
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
+    trainer.fit(
+        graph,
+        batches(4),
+        loss,
+        optimizer,
+        scheduler=scheduler,
+        scheduler_interval=interval,
+    )
+    assert trainer.scheduler_steps(4, interval) == scheduler.last_epoch  # steps taken
 
 
 def test_plateau_scheduler_steps_from_a_callback() -> None:

@@ -2,7 +2,7 @@ import random
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 
 import numpy as np  # a torchvision dependency, so always installed
@@ -412,6 +412,24 @@ class Trainer:
             "callbacks": [type(callback).__name__ for callback in callbacks],
             "resumed_from": None if resume_from is None else str(resume_from),
         }
+
+    def scheduler_steps(
+        self, batches_per_epoch: int, interval: SchedulerInterval
+    ) -> int:
+        """How many times `fit` steps a scheduler with this interval, unless a
+        callback stops it early: the length to build it with, e.g. `T_max`."""
+        # An epoch always ends on an optimizer step, even part-way through k batches
+        steps_per_epoch = ceil(batches_per_epoch / self.accumulate_grad_batches)
+        limits = [] if self.max_steps is None else [self.max_steps]
+        if self.max_epochs is not None:
+            limits.append(self.max_epochs * steps_per_epoch)
+        optimizer_steps = min(limits)  # the constructor requires at least one
+        # A per-epoch scheduler steps only when a whole epoch ends
+        return (
+            optimizer_steps
+            if interval == "step"
+            else optimizer_steps // steps_per_epoch
+        )
 
     def _stop_reason(self, state: TrainingState) -> StopReason | None:
         """Why training should stop now, or None to keep going."""

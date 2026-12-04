@@ -158,3 +158,10 @@ def constant_metric() -> list[MetricBinding]:
 
 def is_png(path: Path) -> bool:
     return path.read_bytes().startswith(PNG_SIGNATURE)
+
+
+def assert_same_weights(got: ExecutionGraph, want: ExecutionGraph) -> None:
+    got_weights, want_weights = got.state_dict(), want.state_dict()
+    assert got_weights.keys() == want_weights.keys()
+    for name, value in want_weights.items():
+        assert torch.equal(got_weights[name], value), name
