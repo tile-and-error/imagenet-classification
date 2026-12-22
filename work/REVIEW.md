@@ -24,3 +24,10 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-17 | T-14 | cost metrics in the report | rows with the same student differ in latency and throughput only by noise; pool cost per student before drawing a Pareto front | T-10 |
 | R-18 | T-25 | `stages.py:83` | each deployed node writes the same full `last.pt`, but only the first is read; fix before a recipe deploys two nodes | phase 2 |
 | R-19 | T-25 | `lwfm/results/artifacts.py:28` | a kill during a save leaves a partial `last.tmp.pt`; delete these when cleaning up runs | user |
+| R-20 | T-23 | `test_benchmark_stage.py` | the full suite went from about 47 to 95 s, partly from the full batch-size search in tests; pass small `batch_sizes` | T-31 |
+| R-21 | T-32 | `tests/unit/test_distillation.py:97,119` | assert the known uniform gradient 10T / sqrt(B) instead of `1 < ratio < 300`, and add a floored value for `gamma` | next change to that file |
+| R-22 | T-32 | `distillation.py:101,109` and `RESEARCH_kd-logit.md` KDL-05 | say that DIST departs from the paper for near-constant predictions, and that no single fixed floor suits 11 and 1000 classes | next change to those files |
+| R-23 | T-31 | `report/trials.py` `_settings` | nulls stay in `recipe.stages`, so trials with a benchmark step from before and after T-31 would not group | no such runs exist; merge T-31 before J-01 |
+| R-24 | T-31 | `report/` device column | it comes from the manifest, so it names the GPU even for a CPU run; read `benchmark/measured_on` | T-20 |
+| R-25 | T-08 | loss argument order | only the comparison with `experiments/kd/` catches a swapped student and teacher; add a test before R-04 deletes that folder | with R-04 |
+| R-26 | T-10 | `report/trials.py`, `same_student` | add the recorded dtype, so that a precision change is not pooled with the dense student | T-20, after T-31 |

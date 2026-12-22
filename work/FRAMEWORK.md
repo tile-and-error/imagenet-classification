@@ -129,7 +129,7 @@ Saves: up to about a minute per trial (upper bound from one smoke run).
 Risk: low.
 
 ## F-16 Per-class weights in `DKD`
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged with T-24)
 Problem: `KD` takes `weight` but `DKD` does not (distillation.py:54), so "other" (80% of images) dominates it and E2 is unfair when KD is class-weighted. From T-01.
 Change: `DKD(alpha, beta, T, weight=None)`, weighting images as `KD` does.
 Saves: a duplicate DKD in `experiments/`.
@@ -164,11 +164,12 @@ Saves: a custom benchmark script for quantised and pruned students.
 Risk: low. The new YAML fields are optional.
 
 ## F-21 Finite DIST gradient at uniform predictions
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged with T-24)
 Problem: from T-08 (S-01). torchvision zero-initialises the ViT head, so `vit_ti` starts with uniform predictions, and `pearson` (lwfm/techniques/distillation.py) divides by |a||b| + 1e-8 with |a| = 0. The first gradient norm is 4.4e7 (resnet18: 17), and training with SGD on random data was NaN by step 4.
 Change: clamp each norm in `pearson`, e.g. `clamp_min(1e-4)`; the value needs testing. YAML unchanged.
 Saves: a special ViT head initialisation in `experiments/`.
 Risk: low to medium. Changes DIST slightly when predictions are near uniform. Needs a known-value test.
+As built: each norm is floored at 0.1 * mean, not a fixed value, because no fixed value suits both 11 and 1000 classes. DIST departs from the paper only for near-constant predictions.
 
 ## F-22 Record a trial that fails while it is being built
 Status: proposed
