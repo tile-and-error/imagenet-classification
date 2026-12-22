@@ -48,7 +48,7 @@ State when the usage limit was reached, 2026-12-22. Check each branch's log firs
 | Task | Branch | Next step |
 |---|---|---|
 | T-05 | `worktree-agent-a5aa345fb7f1ee47d` | `kd-pipeline` has 6 failing tests in `test_pipeline.py`: the fixture patches `images.DataLoader`, but T-12's `TrainLoader` is used for training. Merge the fix, then run the full tests before committing |
-| T-06 | `worktree-agent-acc4af5a72b45ed72` | round 1 fixes are in 5a76d3d; round 2 review was running. Merge only on `approve` |
+| T-06 | `worktree-agent-acc4af5a72b45ed72` | approved in round 2 at 5a76d3d. Merge once the T-05 fix is in and the tests pass |
 | T-23 | find it with `git worktree list` | F-17 was being built, including the pruned and parametrised cases; then `senior-reviewer` |
 
 Then start T-08, and T-14 with T-30. Ask the user about the F-03 amendment (before T-16) and F-19 (before phase 2).
