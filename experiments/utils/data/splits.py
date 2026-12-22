@@ -6,6 +6,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from experiments.utils.data.datasets import DATASETS
+from experiments.utils.paths import REPO
+
+
+def split_folder(dataset: str, split: str) -> Path:
+    # In the repo, not DATA, which may be shared or read-only
+    return REPO / "data" / dataset / "splits" / split
 
 
 def read_csv(path: Path) -> list[dict[str, str]]:
@@ -36,7 +42,7 @@ def make_split(
     tag = "all" if len(other) == 0 else f"{len(named)}+{len(other)}other"
     percent = round(100 * train_fraction)
     name = f"{dataset}-{tag}-{percent}-{100 - percent}_{seed}"
-    out = spec.root / "splits" / name
+    out = split_folder(dataset, name)
     if out.exists():  # the name fixes every setting, so it is the same split
         return name
 

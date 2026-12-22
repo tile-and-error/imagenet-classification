@@ -6,7 +6,9 @@ from pathlib import Path
 import torch
 
 REPO = Path(__file__).resolve().parents[2]
-RUNS = Path(os.environ.get("KD_RUNS", REPO / "runs"))  # set by kd.sbatch
+# kd.sbatch sets both for the batch system
+DATA = Path(os.environ.get("KD_DATA", REPO / "data"))  # only read from
+RUNS = Path(os.environ.get("KD_RUNS", REPO / "runs"))
 
 
 def pick_device() -> torch.device:

@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from torchvision.transforms import v2
 
-from experiments.utils.paths import REPO
+from experiments.utils.paths import DATA, REPO
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ TO_FLOAT = v2.ToDtype(torch.float32, scale=True)
 
 DATASETS = {
     "tiny-imagenet": DatasetSpec(
-        REPO / "data/tiny-imagenet",
+        DATA / "tiny-imagenet",
         image_size=64,
         train_transform=v2.Compose(
             [
@@ -48,7 +48,7 @@ DATASETS = {
         imagenet_index=lambda folder: tiny_mapping()[folder]["imagenet_1k"],
     ),
     "imagenet-1k": DatasetSpec(
-        REPO / "data/imagenet-1k",
+        DATA / "imagenet-1k",
         image_size=224,
         train_transform=v2.Compose(
             [

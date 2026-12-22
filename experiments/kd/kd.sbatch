@@ -16,6 +16,7 @@ source /etc/profile.d/modules.sh
 source /etc/profile.d/conda.sh
 module load CUDA
 source .venv/bin/activate # a job starts in the folder it was submitted from
+export KD_DATA=/dcs/large/tileanderror/imagenet/data
 export KD_RUNS="$HOME/imagenet-classification-runs"
 
 # Stop now rather than train on the CPU for two days

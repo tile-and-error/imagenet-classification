@@ -9,7 +9,7 @@ from torchvision.io import ImageReadMode, decode_image
 from torchvision.transforms import v2
 
 from experiments.utils.data.datasets import DATASETS
-from experiments.utils.data.splits import read_csv
+from experiments.utils.data.splits import read_csv, split_folder
 from lwfm.core.types import Batch
 from lwfm.data.modules import DataModule
 
@@ -46,7 +46,7 @@ class ImageData(DataModule):
         self.spec, self.name = DATASETS[dataset], f"{dataset}_{split}"
         self.batch_size, self.eval_batch_size = batch_size, eval_batch_size
         self.workers = workers
-        folder = self.spec.root / "splits" / split
+        folder = split_folder(dataset, split)
         self.rows = {s: read_csv(folder / f"{s}.csv") for s in ("train", "val", "test")}
         classes = read_csv(folder / "class_to_idx.csv")
         self.classes = [row["class"] for row in classes]  # in label order
