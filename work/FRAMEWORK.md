@@ -147,3 +147,10 @@ Problem: the evaluator never uses autocast (evaluator.py:64-67), so bf16 cost wo
 Change: optional `precision` on evaluate and benchmark stages, default fp32.
 Saves: custom evaluation loops.
 Risk: low.
+
+## F-19 Restore RNG state with a completed fit
+Status: proposed
+Problem: `FitStage.restore` loads only `last["graph"]`, so a later fit in a resumed trial starts from different random state (data order, dropout) than in an uninterrupted one. From the T-12 review, by reading.
+Change: `restore` also calls `set_rng_state(last["rng"], ctx.trainer.device)`. No YAML change.
+Saves: no experiment code; makes a multi-fit resume exact. Needed before phase 2.
+Risk: low. Affects only resumed trials with a completed fit. Needs a two-fit resume test.

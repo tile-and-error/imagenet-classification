@@ -15,7 +15,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-09 | 0 | Cost metrics: add throughput and peak GPU memory | every cost metric in PROMPT.md is measured for a trained student | experiment-developer | T-13, T-23 | todo |
 | T-10 | 0 | Quality against cost plots, with the Pareto front | plots are listed in the report's dictionary | experiment-developer | T-06, T-09 | todo |
 | T-11 | 1 | Multi-teacher KD with a configurable aggregation | two teachers train one student from the YAML alone; factories chosen by a `kind` param, not entry name (T-07 #8, KDM-01/02) | experiment-developer | T-03, T-05 | todo |
-| T-12 | 0 | Make resume with `ImageData` replay the right images (`images.py:88`) | a resumed run sees the same batches as an uninterrupted one, in a test | experiment-developer | | review |
+| T-12 | 0 | Make resume with `ImageData` replay the right images (`images.py:88`) | a resumed run sees the same batches as an uninterrupted one, in a test | experiment-developer | | done |
 | T-13 | 0 | F-01 benchmark stage | the stage writes `benchmark/<metric>` for the named node | framework-developer | F-01 | done |
 | T-14 | 0 | Resume command and cluster script for the pipeline | `experiments.pipeline.run` can resume a trial, and be submitted | experiment-developer | T-05 | todo |
 | T-15 | 0 | F-02 best weights | recipes naming `fit.best` score those weights, resume included | framework-developer | T-13 | todo |
