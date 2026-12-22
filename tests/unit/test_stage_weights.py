@@ -18,6 +18,7 @@ from torchmetrics import MeanMetric, Metric
 from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
+from lwfm.orchestration.stages import loaded_weights
 
 from conftest import (
     CE_READS,
@@ -40,7 +41,9 @@ def evaluate(weights: str, **options: YamlValue) -> YamlValue:
     return {"evaluate": {"weights": weights, "split": "val", **options}}
 
 
-def config(*recipe: YamlValue) -> ExperimentConfig:
+def config(
+    *recipe: YamlValue, metric: str = "student_mean", goal: str = "max"
+) -> ExperimentConfig:
     raw = yaml.safe_load(EXPERIMENT_YAML)
     raw["models"]["probe"] = {"inputs": ["student.logits"], "outputs": ["logits"]}
     raw["losses"]["probe_ce"] = {
@@ -51,7 +54,7 @@ def config(*recipe: YamlValue) -> ExperimentConfig:
         "student_mean": {"inputs": CE_READS[:1]},
         "probe_mean": {"inputs": ["probe.logits"]},
     }
-    raw["objective"] = {"metric": "val/student_mean", "goal": "max"}
+    raw["objective"] = {"metric": f"val/{metric}", "goal": goal}
     raw["training"] = {"max_epochs": 4}
     return ExperimentConfig.model_validate(raw | {"recipe": list(recipe)})
 
@@ -78,7 +81,9 @@ def models(init_seed: int) -> dict[str, Callable[..., nn.Module]]:
     }
 
 
-def start(root: Path, experiment: ExperimentConfig, crash: Crash = None) -> Trial:
+def start(
+    root: Path, experiment: ExperimentConfig, crash: Crash = None, device: str = "cpu"
+) -> Trial:
     return next(
         ExperimentBuilder.build(
             experiment,
@@ -87,6 +92,7 @@ def start(root: Path, experiment: ExperimentConfig, crash: Crash = None) -> Tria
             loss_factories=LOSSES,
             metric_factories=METRICS,
             optimizer_factory=torch.optim.SGD,
+            device=device,
             sinks=["local"],
             output_root=root,
         )
@@ -154,6 +160,16 @@ def test_each_name_scores_its_own_weights(tmp_path: Path) -> None:
     assert best_scores["val/probe_mean"] < last_scores["val/probe_mean"]
 
 
+def test_best_is_the_lowest_score_when_the_goal_is_min(tmp_path: Path) -> None:
+    experiment = config(FIT, evaluate("fit.best"), metric="probe_mean", goal="min")
+    trial = start(tmp_path, experiment)
+    best_scores = final_scores(trial)
+
+    history = validations(trial)
+    assert best_scores == min(history, key=lambda scores: scores["val/probe_mean"])
+    assert best_scores["val/probe_mean"] < history[-1]["val/probe_mean"]
+
+
 def test_best_from_before_a_mid_fit_kill_is_still_scored(
     tmp_path: Path, best_scores: Scores
 ) -> None:
@@ -163,6 +179,44 @@ def test_best_from_before_a_mid_fit_kill_is_still_scored(
 
     assert final_scores(trial) == best_scores
     assert best_scores not in validations(trial)  # the resumed part never matched it
+
+
+def messages(trial: Trial) -> list[str]:
+    """About a resumed fit that has no earlier best weights."""
+    lines = (trial.context.output_dir / "events.jsonl").read_text().splitlines()
+    events = map(json.loads, lines)
+    return [event["value"] for event in events if event["name"] == "resume/no_best"]
+
+
+def test_a_resume_without_the_earlier_best_weights_says_so(tmp_path: Path) -> None:
+    experiment = config(FIT, evaluate("fit.best"))
+    trial_dir = killed(tmp_path / "killed", experiment, crash="fit")
+    fit_dir = trial_dir / "checkpoints/fit"
+    # As before lwfm saved best.pt: no weights, and no best value in last.pt
+    for best in fit_dir.glob("*/best.pt"):
+        best.unlink()
+    last = torch.load(fit_dir / "student/last.pt", weights_only=True)
+    last["callbacks"] = [(name, {"best_value": None}) for name, _ in last["callbacks"]]
+    torch.save(last, fit_dir / "student/last.pt")
+
+    trial = resume(trial_dir, tmp_path / "resumed")
+    best_scores = final_scores(trial)
+
+    [message] = messages(trial)
+    assert "fit.best is the best validation after this resume" in message
+    after_resume = validations(trial)
+    assert best_scores == max(after_resume, key=lambda s: s["val/student_mean"])
+
+
+@pytest.mark.parametrize("weights", ["fit.best", "fit.last"])
+def test_a_resume_that_loses_nothing_says_nothing(tmp_path: Path, weights: str) -> None:
+    trial_dir = killed(tmp_path / "killed", config(FIT, evaluate(weights)), crash="fit")
+    if weights == "fit.last":  # best.pt is missing, but no stage names it
+        (trial_dir / "checkpoints/fit/student/best.pt").unlink()
+    trial = resume(trial_dir, tmp_path / "resumed")
+    final_scores(trial)
+
+    assert messages(trial) == []
 
 
 def test_best_is_scored_after_resuming_in_evaluate(
@@ -248,6 +302,36 @@ def test_the_named_weights_are_benchmarked(tmp_path: Path) -> None:
     assert not torch.equal(best, last)
     assert len(benchmarked) > 0
     assert all(torch.equal(weight, best) for weight in benchmarked)
+
+
+def test_the_graph_gets_its_weights_back_when_a_stage_fails(tmp_path: Path) -> None:
+    trial = start(tmp_path, config(FIT, BENCHMARK))
+    model = trial.context.execution_graph.deployable_model("student")
+
+    def fail(module: nn.Module, inputs: tuple[torch.Tensor]) -> None:
+        if len(inputs[0]) == 1:  # only the benchmark uses a batch of one
+            raise RuntimeError("out of memory")
+
+    model.register_forward_pre_hook(fail)
+    with trial, pytest.raises(RuntimeError, match="out of memory"):
+        trial.run()
+
+    folder = trial.context.output_dir / "checkpoints/fit/student"
+    best = torch.load(folder / "best.pt", weights_only=True)["1.weight"]
+    last = torch.load(folder / "last_weights.pt", weights_only=True)["1.weight"]
+    assert not torch.equal(best, last)
+    assert torch.equal(model.get_parameter("1.weight"), last)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_loading_weights_takes_no_gpu_memory(tmp_path: Path) -> None:
+    trial = start(tmp_path, config(FIT, evaluate("fit.best")), device="cuda")
+    with trial:
+        trial.run()
+
+    before = torch.cuda.memory_allocated()
+    with loaded_weights(trial.context, "fit.best"):
+        assert torch.cuda.memory_allocated() == before
 
 
 def test_only_the_listed_metrics_are_computed(tmp_path: Path) -> None:
