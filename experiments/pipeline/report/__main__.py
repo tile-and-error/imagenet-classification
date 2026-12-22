@@ -9,14 +9,15 @@ Open its index.html. The tables and plots are in outputs.py.
 
 import argparse
 import inspect
-from collections.abc import Collection
+import re
+from collections.abc import Collection, Mapping
 from html import escape
 from pathlib import Path
 
 import pandas as pd
 from matplotlib.figure import Figure
 
-from experiments.pipeline.report.outputs import OUTPUTS, plural
+from experiments.pipeline.report.outputs import OUTPUTS, Part, plural
 from experiments.pipeline.report.trials import (
     count_unfinished,
     latest_per_seed,
@@ -24,6 +25,7 @@ from experiments.pipeline.report.trials import (
 )
 from experiments.utils.paths import REPO, RUNS
 
+LISTING = "written_files.txt"  # what the next report may delete
 STYLE = """body { font-family: sans-serif; margin: 2em; } img { max-width: 100%; }
 table { border-collapse: collapse; } td, th { padding: 4px 10px; text-align: right;
 border-bottom: 1px solid #ccc; } .warning { color: #b00; font-weight: bold; }"""
@@ -56,9 +58,10 @@ def build_report(runs: Path, report: Path, *, smoke: bool = False) -> Path:
         for run, parent in zip(cut["run"], cut["missing_parent"], strict=True)
     ]
 
-    report.mkdir(parents=True, exist_ok=True)
     title = describe(trials)
-    sections = [_section(name, trials, report, title) for name in OUTPUTS]
+    files: dict[str, Figure | pd.DataFrame] = {}
+    sections = [_section(name, trials, title, files) for name in OUTPUTS]
+    _replace_files(report, files)  # last, so a failed output leaves the old report
     index = report / "index.html"
     index.write_text(
         f"""<!doctype html>
@@ -96,27 +99,60 @@ def _span(counts: Collection[float]) -> str:
     return str(low) if low == high else f"{low} to {high}"
 
 
-def _section(name: str, trials: pd.DataFrame, report: Path, title: str) -> str:
+def _section(
+    name: str, trials: pd.DataFrame, title: str, files: dict[str, Figure | pd.DataFrame]
+) -> str:
+    """The HTML of one output. Adds the files it shows to `files`, by name."""
     output = OUTPUTS[name](trials)
-    about = escape(inspect.getdoc(OUTPUTS[name]) or "")
+    about = escape(inspect.getdoc(OUTPUTS[name]) or "").replace("\n\n", "</p>\n<p>")
     section = f"<h2>{name}</h2>\n<p>{about}</p>\n"
-    if isinstance(output, Figure):
-        output.suptitle(title)
-        output.savefig(report / f"{name}.png", dpi=120)
-        return section + f'<img src="{name}.png" alt="{name}">\n'
-    if isinstance(output, pd.DataFrame):
-        return section + _table(name, output, report)
-    for experiment, table in output.items():
-        section += f"<h3>{escape(experiment)}</h3>\n"
-        section += _table(f"{name}_{experiment.replace('/', '_')}", table, report)
+    if not isinstance(output, Mapping):
+        return section + _part(name, output, title, files)
+    for heading, part in output.items():
+        section += f"<h3>{escape(heading)}</h3>\n"
+        section += _part(f"{name}_{heading}", part, title, files)
     return section
 
 
-def _table(stem: str, table: pd.DataFrame, report: Path) -> str:
-    table.to_csv(report / f"{stem}.csv", index=False)
-    shown = table.to_html(index=False, na_rep="", float_format="{:.4g}".format)
-    file = escape(f"{stem}.csv")
-    return f'<p><a href="{file}">{file}</a></p>\n{shown}\n'
+def _part(
+    name: str, part: Part, title: str, files: dict[str, Figure | pd.DataFrame]
+) -> str:
+    if isinstance(part, str):
+        return f"<p>{escape(part)}</p>\n"
+    stem = _new_stem(name, files)
+    if isinstance(part, Figure):
+        part.suptitle(title)
+        files[f"{stem}.png"] = part
+        return f'<img src="{stem}.png" alt="{stem}">\n'
+    files[f"{stem}.csv"] = part
+    shown = part.to_html(index=False, na_rep="", float_format="{:.4g}".format)
+    return f'<p><a href="{stem}.csv">{stem}.csv</a></p>\n{shown}\n'
+
+
+def _new_stem(name: str, files: Collection[str]) -> str:
+    """`name` as a file name that needs no escaping in a link and is not in use."""
+    stem = safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+    used = {Path(file).stem.lower() for file in files}  # macOS ignores case
+    number = 2
+    while stem.lower() in used:
+        stem = f"{safe}_{number}"
+        number += 1
+    return stem
+
+
+def _replace_files(report: Path, files: dict[str, Figure | pd.DataFrame]) -> None:
+    """Deletes the files the last report listed as its own, then writes these."""
+    report.mkdir(parents=True, exist_ok=True)
+    listing = report / LISTING
+    if listing.exists():
+        for file in listing.read_text().splitlines():
+            (report / file).unlink(missing_ok=True)
+    listing.write_text("".join(f"{file}\n" for file in files))
+    for file, content in files.items():
+        if isinstance(content, Figure):
+            content.savefig(report / file, dpi=120)
+        else:
+            content.to_csv(report / file, index=False)
 
 
 def main() -> None:

@@ -22,6 +22,9 @@ from lwfm.results.sinks import flatten
 type Setting = str | int | float | bool
 type Json = Setting | None | list[Json] | dict[str, Json]
 
+# Benchmark metrics that are counted, not timed: the same on every device and repeat
+EXACT_COSTS = ("params_m", "size_mb", "gflops")
+
 
 def load_trials(root: Path) -> pd.DataFrame:
     """One row per completed trial anywhere under root, smoke runs included."""
@@ -49,6 +52,29 @@ def varying_settings(trials: pd.DataFrame) -> list[str]:
     known = trials[trials["seed"].notna()]  # older runs did not record settings
     settings = [column for column in trials if "." in column]
     return [s for s in settings if sum(~known.duplicated(s)) > 1]
+
+
+def same_student(trials: pd.DataFrame) -> list[str]:
+    """The columns on which trials of the same student agree. A setting counts unless
+    it is known not to change the deployed model, so that a new way to compress it
+    separates trials by default."""
+    settings = [column for column in trials if "." in column]
+    entries = {s: s.partition(".")[0] for s in settings}
+    models = {entries[s] for s in settings if s.endswith(".deploy")}
+    deployed = {m for m in models if True in set(trials[f"{m}.deploy"])}
+    for model in list(deployed):  # an average of another model has its architecture
+        if f"{model}.ema_of" in trials:
+            deployed |= set(trials[f"{model}.ema_of"].dropna())
+    # Only models, losses and metrics have inputs
+    wired = {entries[s] for s in settings if s.endswith(".inputs")} | models
+    ignored = (wired - deployed) | {"optimizer", "scheduler", "objective", "training"}
+    # Catches what settings do not record, e.g. another image size
+    exact = [f"benchmark/{metric}" for metric in EXACT_COSTS]
+    return [
+        "device",
+        *[column for column in exact if column in trials],
+        *[s for s in settings if entries[s] not in ignored],
+    ]
 
 
 def history(run_dir: Path) -> pd.DataFrame:

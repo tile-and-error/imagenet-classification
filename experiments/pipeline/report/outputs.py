@@ -1,17 +1,35 @@
 """The tables and plots of a report. To add one, write a function from the trials
-table (its columns are listed in trials.py) to a DataFrame (or several, by
-name), saved as CSV, or a Figure, saved as PNG. Then add it to OUTPUTS. Its docstring
-is shown on the page.
+table (its columns are listed in trials.py) to a DataFrame, saved as CSV, a Figure,
+saved as PNG, or a note. To return several, use a dict from heading to each. Then add
+the function to OUTPUTS. Its docstring is shown on the page.
 
 Give each table `seeds`, `epochs` and `smoke` columns. Figures get theirs as a title.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Literal
 
 import pandas as pd
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure, SubFigure
 
-from experiments.pipeline.report.trials import history, varying_settings
+from experiments.pipeline.report.trials import (
+    EXACT_COSTS,
+    history,
+    same_student,
+    varying_settings,
+)
+
+COSTS = {  # benchmark metric -> axis label
+    "params_m": "parameters (millions)",
+    "size_mb": "size (MB)",
+    "gflops": "GFLOPs for one image",
+    "throughput_img_s": "throughput (images/s, higher is better)",
+    "latency_ms_median": "median latency of one image (ms)",
+    "peak_mem_mb_b1": "peak GPU memory at batch 1 (MB)",
+    "peak_mem_mb_b64": "peak GPU memory at batch 64 (MB)",
+    "peak_mem_mb_best": "peak GPU memory at the fastest batch size (MB)",
+}
 
 
 def results(trials: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -73,9 +91,7 @@ def draw_curves(figure: SubFigure, trials: pd.DataFrame) -> None:
     axes = figure.subplots(1, len(shown), squeeze=False)[0]
     settings = varying_settings(trials)
     for i, (config, seeds) in enumerate(trials.groupby("config", sort=False)):
-        values = seeds.iloc[0][settings].dropna()
-        label = ", ".join(f"{address}={value}" for address, value in values.items())
-        label += f" ({plural(len(seeds), 'seed')})"
+        label = config_label(seeds, settings)
         style = {
             "color": f"C{i % 10}",
             "linestyle": ["-", "--", ":", "-."][i // 10 % 4],
@@ -94,13 +110,153 @@ def draw_curves(figure: SubFigure, trials: pd.DataFrame) -> None:
     axes[-1].legend(loc="center left", bbox_to_anchor=(1, 0.5), fontsize="small")
 
 
+def quality_vs_cost(
+    trials: pd.DataFrame,
+    quality: str | None = None,
+    goal: Literal["max", "min"] = "max",
+) -> dict[str, Figure | str]:
+    """Quality against each cost: one point per configuration, one plot per experiment,
+    and per device if the cost depends on it. Quality is the experiment's objective:
+    the mean over seeds, with one sample standard deviation as the error bar (none for
+    one seed). Ringed points are on the Pareto front: no other point in the plot is at
+    least as good on both axes and better on one. It compares means, so a gap smaller
+    than the error bars may be noise. Older runs that did not record their objective are
+    left out.
+
+    Each cost is the median over all trials of the same student in the experiment, as
+    their timings differ only by noise. Two trials have the same student if they ran on
+    the same device, have equal parameters, size and FLOPs, and agree on every setting
+    except those of the losses, metrics, optimizer, scheduler, objective, training and
+    models that are not deployed. A quantised or pruned version therefore counts as
+    another student, whether the deployed model, a callback or the recipe sets it."""
+    objective = ["objective.metric", "objective.goal"]
+    if quality is not None:  # e.g. "test/top1"
+        trials = trials.assign(**dict(zip(objective, (quality, goal), strict=True)))
+    if not set(objective) <= set(trials.columns):  # only runs without settings
+        return {"Skipped": "No trial recorded its objective."}
+    experiments = list(trials.groupby(["name", *objective], sort=False))
+
+    output: dict[str, Figure | str] = {}
+    for cost, label in COSTS.items():
+        plots = []
+        for _, group in experiments:
+            name, metric, better = group.iloc[0][["name", *objective]]
+            exact = cost in EXACT_COSTS
+            for device in [None] if exact else group["device"].unique():
+                points = cost_points(group, f"eval/{metric}", cost, device)
+                title = str(name) if device is None else f"{name} on {device}"
+                plots.append((title, metric, better, group, points))
+        if all(points["cost"].isna().all() for *_, points in plots):
+            output[cost] = "Skipped: no trial has both this metric and its objective."
+            continue
+        figure = Figure(figsize=(16, 4.5 * len(plots)), layout="constrained")
+        rows = figure.subplots(len(plots), squeeze=False)[:, 0]
+        for ax, (title, metric, better, group, points) in zip(rows, plots, strict=True):
+            draw_front(ax, group, points, cost, better)
+            missing = points["cost"].isna().sum()
+            if missing > 0:
+                left_out = plural(missing, "configuration")
+                title += f" ({left_out} without this cost or a score not drawn)"
+            ax.set(title=title, xlabel=label, ylabel=metric)
+        output[cost] = figure
+    return output
+
+
+def cost_points(
+    trials: pd.DataFrame, quality: str, cost: str, device: str | None = None
+) -> pd.DataFrame:
+    """Quality (mean, std and count over seeds) and pooled cost of each configuration
+    in one experiment. The cost is NaN if not measured, on `device` if one is given."""
+    measured = trials if device is None else trials[trials["device"] == device]
+    column = f"benchmark/{cost}"
+    if quality not in trials or column not in trials:
+        columns = ["mean", "std", "count", "cost"]
+        return pd.DataFrame(
+            index=list(dict.fromkeys(measured["config"])), columns=columns
+        )
+    # The median of equal values is exactly that value, unlike their mean, so equal
+    # costs stay tied
+    pools = measured.groupby(same_student(trials), dropna=False, sort=False)
+    pooled = measured.assign(cost=pools[column].transform("median"))
+    rows = {}
+    for config, group in pooled.groupby("config", sort=False):
+        scores = trials.loc[trials["config"] == config, quality]
+        cost_or_nan = group["cost"].median() if scores.count() > 0 else float("nan")
+        rows[config] = {
+            "mean": scores.mean(),
+            "std": scores.std(),
+            "count": scores.count(),
+            "cost": cost_or_nan,
+        }
+    return pd.DataFrame.from_dict(rows, orient="index")
+
+
+def pareto_front(cost: pd.Series, quality: pd.Series) -> pd.Series:
+    """Whether each point is on the front, for a low cost and a high quality."""
+    front = [
+        not any((cost <= c) & (quality >= q) & ((cost < c) | (quality > q)))
+        for c, q in zip(cost, quality, strict=True)
+    ]
+    return pd.Series(front, index=cost.index, dtype=bool)
+
+
+def draw_front(
+    ax: Axes, trials: pd.DataFrame, points: pd.DataFrame, cost: str, goal: str
+) -> None:
+    settings = varying_settings(trials)
+    for i, (config, seeds) in enumerate(trials.groupby("config", sort=False)):
+        if config not in points.index or pd.isna(points.loc[config, "cost"]):
+            continue
+        point = points.loc[config]
+        ax.errorbar(
+            point["cost"],
+            point["mean"],
+            yerr=None if pd.isna(point["std"]) else point["std"],
+            label=config_label(seeds, settings, int(point["count"])),
+            color=f"C{i % 10}",
+            marker="os^D"[i // 10 % 4],
+            linestyle="none",
+            capsize=3,
+        )
+    drawn = points.dropna(subset=["cost"]).sort_values("cost")
+    low_cost = drawn["cost"] * (-1 if cost == "throughput_img_s" else 1)
+    high_quality = drawn["mean"] * (1 if goal == "max" else -1)
+    front = drawn.loc[pareto_front(low_cost, high_quality)]
+    if len(front) > 0:
+        ax.plot(
+            front["cost"],
+            front["mean"],
+            label="Pareto front",
+            color="black",
+            linestyle="--",
+            linewidth=1,
+            marker="o",
+            markersize=12,
+            markerfacecolor="none",
+        )
+        ax.legend(loc="center left", bbox_to_anchor=(1, 0.5), fontsize="small")
+    ax.grid(alpha=0.3)
+
+
+def config_label(
+    seeds: pd.DataFrame, settings: list[str], count: int | None = None
+) -> str:
+    """Its values of `settings`, and its number of seeds (`count`, if some lack a
+    metric)."""
+    values = seeds.iloc[0][settings].dropna()
+    label = ", ".join(f"{address}={value}" for address, value in values.items())
+    return f"{label} ({plural(len(seeds) if count is None else count, 'seed')})"
+
+
 def plural(count: int, noun: str) -> str:
     return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
-type Output = pd.DataFrame | dict[str, pd.DataFrame] | Figure
+type Part = pd.DataFrame | Figure | str
+type Output = Part | Mapping[str, Part]
 
 OUTPUTS: dict[str, Callable[[pd.DataFrame], Output]] = {
     "results": results,
     "training_curves": training_curves,
+    "quality_vs_cost": quality_vs_cost,
 }
