@@ -13,4 +13,4 @@ Levels: `build` (pytest, random tensors), `local` (a few steps), `cluster` (one 
 
 | ID | Config | Error | Likely cause | Task |
 |---|---|---|---|---|
-| S-01 | `vit_ti` with `dist.weight` 1 | first gradient norm 4.4e7, then NaN by step 4 with SGD | `pearson` divides by about 1e-8 while the zero-initialised ViT head predicts uniformly | fixed by F-21, merged; close once T-08's marker is removed |
+| S-01 | `vit_ti` with `dist.weight` 1 | first gradient norm 4.4e7, then NaN by step 4 with SGD | `pearson` divides by about 1e-8 while the zero-initialised ViT head predicts uniformly | closed 2026-12-22: fixed by F-21, guarded by the T-08 build test |
