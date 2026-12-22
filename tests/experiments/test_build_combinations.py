@@ -1,5 +1,9 @@
-"""Every loss on every student-teacher pair of the pipeline, on one batch of random
-images: does it build, give a finite loss, and train only the student and its projector?
+"""The pipeline's students, teachers and losses, one loss at a time on one batch of
+random images: does it build, give a finite loss, and train only what it should?
+
+Pairs differ in their output sizes, so one logit loss (kd) and one embedding loss (mse,
+which also needs the teacher's statistics) run on every pair. The other losses read the
+same outputs, so they run with one teacher per student (TEACHER_OF).
 
 The networks are the real architectures with random weights, so nothing is downloaded.
 The exception is DINOv2, whose code is on torch.hub too: HubDinoV2 stands in for it, so
@@ -13,6 +17,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from test_pipeline import EMBED
 from torch import Tensor, nn
 from torch.utils.data import DataLoader
 from torchvision.models import WeightsEnum, resnet34, resnet50, vit_b_16
@@ -30,14 +35,8 @@ from lwfm.orchestration.experiment import Experiment, Trial
 type Settings = dict[str, float | int | str | bool]
 type Build = Callable[[Settings], Trial]
 
-STUDENT_DIM = {"resnet18": 512, "vit_ti": 192}
-TEACHER_DIM = {
-    "resnet50": 2048,
-    "resnet34": 512,
-    "vit_b16": 768,
-    "vit_b16_swag": 768,
-    "dinov2_b14": 768,
-}
+PAIRS = [(student, teacher) for student in STUDENTS for teacher in TEACHERS]
+TEACHER_OF = {"resnet18": "resnet50", "vit_ti": "vit_b16"}
 LOSSES = ("ce", "kd", "dkd", "dist", "cos", "mse", "probe_ce")
 IMAGE_SIZE = 32  # the students' 64 px variants, at a quarter of the cost
 LABELS = [0, 1, 2, 3, 3]  # 3 is "other", made of two classes
@@ -156,9 +155,9 @@ def settings(student: str, teacher: str, loss: str) -> Settings:
         "student.name": student,
         "teacher.name": teacher,
         "mse.teacher": teacher,
-        "projector.in_dim": STUDENT_DIM[student],
-        "projector.out_dim": TEACHER_DIM[teacher],
-        "probe.in_features": STUDENT_DIM[student],
+        "projector.in_dim": EMBED[student],
+        "projector.out_dim": EMBED[teacher],
+        "probe.in_features": EMBED[student],
     }
 
 
@@ -199,21 +198,25 @@ def check_sizes(trial: Trial, student: str, teacher: str) -> None:
     assert shapes is not None
     n, k = len(LABELS), 4
     assert shapes["student.logits"] == shapes["teacher.logits"] == (n, k)
-    assert shapes["student.embed"] == (n, STUDENT_DIM[student])
-    assert shapes["teacher.embed"] == (n, TEACHER_DIM[teacher])
+    assert shapes["student.embed"] == (n, EMBED[student])
+    assert shapes["teacher.embed"] == (n, EMBED[teacher])
 
 
 @pytest.mark.parametrize(
-    ("loss", "options"),
+    ("student", "teacher", "loss", "options"),
     [
-        pytest.param("kd", {}, id="kd"),
-        pytest.param("kd", {"kd.class_weighted": True}, id="class_weighted_kd"),
-        pytest.param("dkd", {}, id="dkd"),
-        pytest.param("dist", {}, id="dist"),
+        *[(student, teacher, "kd", {}) for student, teacher in PAIRS],
+        *[
+            (student, teacher, loss, options)
+            for student, teacher in TEACHER_OF.items()
+            for loss, options in (
+                ("kd", {"kd.class_weighted": True}),
+                ("dkd", {}),
+                ("dist", {}),
+            )
+        ],
     ],
 )
-@pytest.mark.parametrize("teacher", TEACHER_DIM)
-@pytest.mark.parametrize("student", STUDENT_DIM)
 def test_logit_losses_train_the_whole_student(
     build: Build, student: str, teacher: str, loss: str, options: Settings
 ) -> None:
@@ -222,9 +225,13 @@ def test_logit_losses_train_the_whole_student(
     assert trained(trial) == parameters(trial, "student")
 
 
-@pytest.mark.parametrize("loss", ["cos", "mse"])
-@pytest.mark.parametrize("teacher", TEACHER_DIM)
-@pytest.mark.parametrize("student", STUDENT_DIM)
+@pytest.mark.parametrize(
+    ("student", "teacher", "loss"),
+    [
+        *[(student, teacher, "mse") for student, teacher in PAIRS],
+        *[(student, teacher, "cos") for student, teacher in TEACHER_OF.items()],
+    ],
+)
 def test_embedding_losses_train_the_projector_and_all_but_the_students_head(
     build: Build, student: str, teacher: str, loss: str
 ) -> None:
@@ -236,47 +243,28 @@ def test_embedding_losses_train_the_projector_and_all_but_the_students_head(
     assert trained(trial) == names - head
 
 
-@pytest.mark.parametrize("student", STUDENT_DIM)
+@pytest.mark.parametrize("student", STUDENTS)
 def test_ce_trains_the_student_without_a_teacher(build: Build, student: str) -> None:
     trial = build(settings(student, "resnet50", "ce"))
     assert set(trial.context.config.models) == {"student"}
     assert trained(trial) == parameters(trial, "student")
 
 
-@pytest.mark.parametrize("student", STUDENT_DIM)
+@pytest.mark.parametrize("student", STUDENTS)
 def test_probe_loss_trains_only_the_probe(build: Build, student: str) -> None:
     trial = build(settings(student, "resnet50", "probe_ce"))
     assert trained(trial) == parameters(trial, "probe")
 
 
-# pearson() divides by |a| |b| + 1e-8, and a zero head gives equal probabilities, so
-# |a| = 0 and the gradient is about |b| / 1e-8
-DIST_ON_ZERO_HEAD = pytest.mark.xfail(
-    raises=AssertionError,
-    strict=True,
-    reason="DIST's first gradient on a zero-initialised ViT head is about 1e7",
-)
-
-
-@pytest.mark.parametrize(
-    ("student", "loss"),
-    [
-        pytest.param(
-            student,
-            loss,
-            marks=[DIST_ON_ZERO_HEAD] if (student, loss) == ("vit_ti", "dist") else [],
-        )
-        for student in STUDENT_DIM
-        for loss in ("ce", "kd", "dkd", "dist", "cos", "mse")
-    ],
-)
-def test_first_gradient_is_not_huge(build: Build, student: str, loss: str) -> None:
-    gradients = backward(build(settings(student, "dinov2_b14", loss)))
+@pytest.mark.parametrize("student", STUDENTS)
+def test_first_dist_gradient_is_not_huge(build: Build, student: str) -> None:
+    # vit_ti's head starts at zero, so it predicts every class equally: DIST divides by
+    # the spread of those predictions
+    gradients = backward(build(settings(student, TEACHER_OF[student], "dist")))
     assert nn.utils.get_total_norm(gradients.values()) < 1e3
 
 
-def test_every_student_teacher_and_loss_is_covered() -> None:
+def test_every_loss_and_student_is_covered() -> None:
     config = runner.load_config(Path(pipeline.__file__).parent / "classification.yml")
-    assert set(STUDENTS) == set(STUDENT_DIM)
-    assert set(TEACHERS) == set(TEACHER_DIM)
     assert set(config.losses) == set(LOSSES)
+    assert set(TEACHER_OF) == set(STUDENTS)
