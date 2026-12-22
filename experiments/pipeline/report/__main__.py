@@ -14,6 +14,7 @@ from html import escape
 from pathlib import Path
 
 import pandas as pd
+from matplotlib.figure import Figure
 
 from experiments.pipeline.report.outputs import OUTPUTS, plural
 from experiments.pipeline.report.trials import (
@@ -25,7 +26,7 @@ from experiments.utils.paths import REPO, RUNS
 
 STYLE = """body { font-family: sans-serif; margin: 2em; } img { max-width: 100%; }
 table { border-collapse: collapse; } td, th { padding: 4px 10px; text-align: right;
-border-bottom: 1px solid #ccc; } .smoke { color: #b00; font-weight: bold; }"""
+border-bottom: 1px solid #ccc; } .warning { color: #b00; font-weight: bold; }"""
 
 
 def build_report(runs: Path, report: Path, *, smoke: bool = False) -> Path:
@@ -44,8 +45,16 @@ def build_report(runs: Path, report: Path, *, smoke: bool = False) -> Path:
     left_out = (
         f"Left out: {plural(len(completed) - len(kept), 'smoke trial')}, "
         f"{plural(len(kept) - len(trials), 'older repeat')} of the same settings and "
-        f"seed, {plural(count_unfinished(runs), 'unfinished trial')}."
+        f"seed, {plural(count_unfinished(runs, completed), 'unfinished trial')}."
     )
+
+    cut = trials[trials["missing_parent"].notna()]
+    warnings = [
+        f'<p class="warning">{escape(run)} is missing its first part: it was resumed '
+        f"from {escape(parent)}, which is not there. Its curves start late, and its "
+        "epochs are blank if they had to be counted.</p>\n"
+        for run, parent in zip(cut["run"], cut["missing_parent"], strict=True)
+    ]
 
     report.mkdir(parents=True, exist_ok=True)
     title = describe(trials)
@@ -57,9 +66,9 @@ def build_report(runs: Path, report: Path, *, smoke: bool = False) -> Path:
 <title>{escape(report.name)}</title>
 <style>{STYLE}</style>
 <h1>{escape(report.name)}</h1>
-<p{' class="smoke"' if any(trials["smoke"]) else ""}>{escape(title)}</p>
+<p{' class="warning"' if any(trials["smoke"]) else ""}>{escape(title)}</p>
 <p>{escape(left_out)} Read from {escape(str(runs))}.</p>
-{"".join(sections)}""",
+{"".join(warnings)}{"".join(sections)}""",
         encoding="utf-8",
     )
     return index
@@ -89,17 +98,25 @@ def _span(counts: Collection[float]) -> str:
 
 def _section(name: str, trials: pd.DataFrame, report: Path, title: str) -> str:
     output = OUTPUTS[name](trials)
-    if isinstance(output, pd.DataFrame):
-        file = f"{name}.csv"
-        output.to_csv(report / file, index=False)
-        shown = output.to_html(index=False, na_rep="", float_format="{:.4g}".format)
-    else:
-        file = f"{name}.png"
-        output.suptitle(title)
-        output.savefig(report / file, dpi=120)
-        shown = f'<img src="{file}" alt="{name}">'
     about = escape(inspect.getdoc(OUTPUTS[name]) or "")
-    return f'<h2>{name}</h2>\n<p>{about} <a href="{file}">{file}</a></p>\n{shown}\n'
+    section = f"<h2>{name}</h2>\n<p>{about}</p>\n"
+    if isinstance(output, Figure):
+        output.suptitle(title)
+        output.savefig(report / f"{name}.png", dpi=120)
+        return section + f'<img src="{name}.png" alt="{name}">\n'
+    if isinstance(output, pd.DataFrame):
+        return section + _table(name, output, report)
+    for experiment, table in output.items():
+        section += f"<h3>{escape(experiment)}</h3>\n"
+        section += _table(f"{name}_{experiment.replace('/', '_')}", table, report)
+    return section
+
+
+def _table(stem: str, table: pd.DataFrame, report: Path) -> str:
+    table.to_csv(report / f"{stem}.csv", index=False)
+    shown = table.to_html(index=False, na_rep="", float_format="{:.4g}".format)
+    file = escape(f"{stem}.csv")
+    return f'<p><a href="{file}">{file}</a></p>\n{shown}\n'
 
 
 def main() -> None:

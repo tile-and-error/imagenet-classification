@@ -1,6 +1,7 @@
 """The tables and plots of a report. To add one, write a function from the trials
-table (its columns are listed in trials.py) to a DataFrame, saved as a CSV, or a
-Figure, saved as a PNG. Then add it to OUTPUTS. Its docstring is shown on the page.
+table (its columns are listed in trials.py) to a DataFrame (or several, by
+name), saved as CSV, or a Figure, saved as PNG. Then add it to OUTPUTS. Its docstring
+is shown on the page.
 
 Give each table `seeds`, `epochs` and `smoke` columns. Figures get theirs as a title.
 """
@@ -13,11 +14,19 @@ from matplotlib.figure import Figure, SubFigure
 from experiments.pipeline.report.trials import history, varying_settings
 
 
-def results(trials: pd.DataFrame) -> pd.DataFrame:
+def results(trials: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Final metrics of each configuration: mean and sample standard deviation over
-    seeds (none for one seed). An "n" column appears if some seeds lack a metric."""
-    quality = [column for column in trials if column.startswith("eval/")]
-    cost = [column for column in trials if column.startswith("benchmark/")]
+    seeds (none for one seed). An "n" column appears if some seeds lack a metric. One
+    table per experiment."""
+    experiments = trials.groupby("name", sort=False)
+    return {str(name): results_table(group) for name, group in experiments}
+
+
+def results_table(trials: pd.DataFrame) -> pd.DataFrame:
+    """One row per configuration."""
+    measured = trials.dropna(axis="columns", how="all").columns
+    quality = [column for column in measured if column.startswith("eval/")]
+    cost = [column for column in measured if column.startswith("benchmark/")]
     settings = varying_settings(trials)
     rows = []
     for _, seeds in trials.groupby("config", sort=False):
@@ -89,7 +98,9 @@ def plural(count: int, noun: str) -> str:
     return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
-OUTPUTS: dict[str, Callable[[pd.DataFrame], pd.DataFrame | Figure]] = {
+type Output = pd.DataFrame | dict[str, pd.DataFrame] | Figure
+
+OUTPUTS: dict[str, Callable[[pd.DataFrame], Output]] = {
     "results": results,
     "training_curves": training_curves,
 }

@@ -1,6 +1,7 @@
 """Reads run folders into one table. Its columns are
 
     run, path, name, seed, epochs, smoke, device, finished
+    missing_parent      the run it was resumed from, if that folder is not there
     config              the settings as text: equal for trials that differ only by seed
     <entry>.<param>     settings, by the addresses sweeps use: kd.weight, optimizer.lr
     eval/<split>/<m>    final quality metrics
@@ -19,17 +20,21 @@ from lwfm.results.runs import completed_runs, run_status
 from lwfm.results.sinks import flatten
 
 type Setting = str | int | float | bool
+type Json = Setting | None | list[Json] | dict[str, Json]
 
 
 def load_trials(root: Path) -> pd.DataFrame:
     """One row per completed trial anywhere under root, smoke runs included."""
+    root = root.resolve()
     return pd.DataFrame([_trial(root, run["run"]) for run in completed_runs(root)])
 
 
-def count_unfinished(root: Path) -> int:
-    """Trials that failed, stopped or are still running."""
-    folders = [status.parent for status in root.rglob("status.json")]
-    return sum(run_status(folder) != "completed" for folder in folders)
+def count_unfinished(root: Path, completed: pd.DataFrame) -> int:
+    """Trials that failed, stopped or are still running, apart from those that a
+    completed trial carried on."""
+    resumed = {parent for path in completed["path"] for parent in _ancestors(path)}
+    folders = {status.parent for status in root.resolve().rglob("status.json")}
+    return sum(run_status(folder) != "completed" for folder in folders - resumed)
 
 
 def latest_per_seed(trials: pd.DataFrame) -> pd.DataFrame:
@@ -57,10 +62,10 @@ def history(run_dir: Path) -> pd.DataFrame:
         columns=["name", "step", "value"],
     ).astype({"step": float, "value": float})
 
-    parent = _resumed_from(run_dir)
-    if parent is None:
+    parents = _ancestors(run_dir)
+    if len(parents) == 0 or not _has_run(parents[0]):
         return scalars
-    earlier = history(parent)
+    earlier = history(parents[0])
     starts = [e["step"] for e in events if e["name"] == "trainer/settings"]
     if len(starts) > 0:  # training carried on from here: later steps were run again
         earlier = earlier.drop(earlier.index[earlier["step"] > starts[0]])
@@ -71,12 +76,14 @@ def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
     run_dir = root / run
     environment = json.loads((run_dir / "manifest.json").read_text())["environment"]
     scalars = history(run_dir)
+    missing = [p.as_posix() for p in _ancestors(run_dir) if not _has_run(p)]
     row: dict[str, Setting | Path | None] = {
         "run": run,
         "path": run_dir,
         "name": run,
         "seed": None,
         "epochs": None,
+        "missing_parent": missing[0] if len(missing) > 0 else None,
         "device": environment["cuda_device"] or environment["platform"],
         "finished": json.loads((run_dir / "status.json").read_text())["updated_utc"],
         "config": run,  # unknown for older runs, so they are never averaged
@@ -85,40 +92,45 @@ def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
     if record_file.exists():
         record = json.loads(record_file.read_text())
         name, training = record["config"]["name"], record["config"]["training"]
-        settings = _settings(record_file)
+        settings = _settings(record["config"])
+        # YAML may hold 1 in one file and 1.0 in another
+        key = json.loads(json.dumps(settings), parse_int=float)
+        if training["max_steps"] is None:  # completed, so it trained for all of them
+            epochs = training["max_epochs"]
+        elif len(missing) > 0:
+            epochs = None  # the missing run's epochs can't be counted
+        else:
+            epochs = int((scalars["name"] == "train/epoch_seconds").sum())
         row |= {
             "name": name,
             "seed": record["seed"],
-            # A completed run without max_steps trained for all of its epochs
-            "epochs": (
-                training["max_epochs"]
-                if training["max_steps"] is None
-                else int((scalars["name"] == "train/epoch_seconds").sum())
-            ),
-            "config": f"{name} {json.dumps(settings, sort_keys=True)}",
+            "epochs": epochs,
+            "config": f"{name} {json.dumps(key, sort_keys=True)}",
             **settings,
         }
-    row["smoke"] = "smoke" in f"{root.resolve().name}/{run} {row['name']}"
+    # The root may be a <time> folder or a trial, below the folder that says smoke
+    folders = "/".join(run_dir.parts[-3:])
+    row["smoke"] = "smoke" in f"{folders} {run} {row['name']}"
     # In order, so the last value of each name is kept
     return row | dict(zip(scalars["name"], scalars["value"], strict=True))
 
 
-def _settings(record_file: Path) -> dict[str, Setting]:
+def _settings(config: dict[str, Json]) -> dict[str, Setting]:
     """The config by address. Unset (null) options are left out, so an option added to
     the schema later does not separate old trials from new ones."""
-    entries = {}
-    for section, value in json.loads(record_file.read_text())["config"].items():
-        if section in ("models", "losses", "metrics", "callbacks"):
-            entries |= value
-        elif section == "recipe":
+    entries: dict[str, Json] = {}
+    for section, value in config.items():
+        if section == "recipe":
             entries["recipe"] = {"stages": value}
-        elif isinstance(value, dict):  # optimizer, scheduler, objective, training
-            entries[section] = value
-    addressed = {
-        name: {k: v for k, v in entry.items() if k != "params"}
-        | entry.get("params", {})
-        for name, entry in entries.items()
-    }
+        elif isinstance(value, dict):
+            named = section in ("models", "losses", "metrics", "callbacks")
+            entries |= value if named else {section: value}
+    addressed: dict[str, Json] = {}
+    for name, entry in entries.items():
+        if isinstance(entry, dict):
+            params = entry.get("params")
+            fields = {k: v for k, v in entry.items() if k != "params"}
+            addressed[name] = fields | (params if isinstance(params, dict) else {})
     return {
         address: value if isinstance(value, str | int | float) else json.dumps(value)
         for address, value in flatten(addressed).items()
@@ -126,13 +138,19 @@ def _settings(record_file: Path) -> dict[str, Setting]:
     }
 
 
-def _resumed_from(run_dir: Path) -> Path | None:
+def _ancestors(run_dir: Path) -> list[Path]:
+    """The runs a trial was resumed from, newest first. If one is missing, it is the
+    last."""
     record_file = run_dir / "experiment.json"
     if not record_file.exists():
-        return None
+        return []
     recorded = json.loads(record_file.read_text())["resumed_from"]
     if recorded is None:
-        return None
+        return []
     # Both are <name>/<time>/<trial>, which still holds after copying from the cluster
     parent = run_dir.parents[1].joinpath(*Path(recorded).parts[-2:])
-    return parent if (parent / "events.jsonl").exists() else None
+    return [parent, *_ancestors(parent)]
+
+
+def _has_run(run_dir: Path) -> bool:
+    return (run_dir / "events.jsonl").exists()
