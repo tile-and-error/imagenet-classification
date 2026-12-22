@@ -10,6 +10,7 @@ class StrictConfig(BaseModel):
 
 
 StrictInt = Annotated[int, Field(strict=True)]
+PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 type EntryName = Annotated[str, Field(pattern=r"^[^.]+$")]
 type ParamValue = bool | int | float | str | list[ParamValue]
 type Params = dict[str, ParamValue]
@@ -107,6 +108,16 @@ class BenchmarkConfig(StrictConfig):
     name: str = "benchmark"
     weights: str
     node: str | None = None
+    # Passed to inference_cost; None leaves its defaults
+    batch_sizes: list[PositiveInt] | None = None
+    weight_bits: dict[str, PositiveInt] | None = None
+
+    @model_validator(mode="after")
+    def _ascending(self) -> Self:
+        sizes = self.batch_sizes
+        if sizes is not None and sizes != sorted(set(sizes)):
+            raise ValueError(f"batch_sizes must be ascending, not {sizes}")
+        return self
 
 
 # A recipe stage is a single-key mapping whose key is its type: `- fit: {...}`
