@@ -154,3 +154,10 @@ Problem: `FitStage.restore` loads only `last["graph"]`, so a later fit in a resu
 Change: `restore` also calls `set_rng_state(last["rng"], ctx.trainer.device)`. No YAML change.
 Saves: no experiment code; makes a multi-fit resume exact. Needed before phase 2.
 Risk: low. Affects only resumed trials with a completed fit. Needs a two-fit resume test.
+
+## F-20 Finish the benchmark stage after F-17
+Status: proposed
+Problem: from T-23. `BenchmarkStage` deep-copies the model itself (stages.py:179), which still fails on a student pruned just before. Device and dtype are only logged, so a run folder does not say what its costs were measured on. A recipe cannot pass `batch_sizes` or `weight_bits`.
+Change: drop the stage's copy, since `inference_cost` makes its own; write one message event with device and dtype; accept optional `batch_sizes` and `weight_bits` on the benchmark step.
+Saves: a custom benchmark script for quantised and pruned students.
+Risk: low. The new YAML fields are optional.
