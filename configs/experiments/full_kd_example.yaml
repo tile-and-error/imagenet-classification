@@ -174,9 +174,13 @@ recipe:
       name: eval_last
       weights: fit.last
       split: val
+  # Measures one node alone, on one val sample and the run's device, and writes
+  # benchmark/<metric>: params_m, size_mb, gflops, latency_ms_median, latency_ms_p95.
   - benchmark:
       weights: fit.best
-      node: student_ema # needed only when several nodes are deployed
+      # A deployed node that reads one batch input (inputs.<field>). Needed only when
+      # several nodes are deployed; default the deployed one.
+      node: student_ema
   # - export: {weights: fit.best, node: student_ema}  # listed as "later" in the spec
 
 # ---------------------------------------------------------------------------

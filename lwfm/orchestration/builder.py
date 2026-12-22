@@ -11,6 +11,7 @@ from torch.optim.lr_scheduler import LRScheduler
 from torchmetrics import Metric
 
 from lwfm.core.config import (
+    BenchmarkConfig,
     BenchmarkStep,
     EvaluateStep,
     ExperimentConfig,
@@ -253,7 +254,9 @@ class ExperimentBuilder:
             completed_stages=list(completed_stages),
         )
 
-        return Trial(context, Recipe([_build_stage(step) for step in config.recipe]))
+        return Trial(
+            context, Recipe([_build_stage(step, config) for step in config.recipe])
+        )
 
 
 def _load_yaml_config(path: Path) -> ExperimentConfig:
@@ -279,6 +282,9 @@ def _check_buildable(
         raise ValueError("the config has a scheduler but no scheduler_factory")
     if any(model.ema_of is not None for model in config.models.values()):
         raise NotImplementedError("ema_of nodes are not supported yet")
+    for step in config.recipe:
+        if isinstance(step, BenchmarkStep):
+            _benchmark_node(step.benchmark, config)
 
 
 def _check_factories(
@@ -323,11 +329,28 @@ def _splits(recipe: Iterable[RecipeStep]) -> set[str]:
     return splits
 
 
-def _build_stage(step: RecipeStep) -> Stage:
+def _benchmark_node(benchmark: BenchmarkConfig, config: ExperimentConfig) -> str:
+    """The node to measure: `benchmark.node`, or the only deployed node."""
+    deployed = config.deployed_nodes
+    if benchmark.node is None and len(deployed) > 1:
+        raise ValueError(f"{benchmark.name}: set node to one of {deployed}")
+    node = deployed[0] if benchmark.node is None else benchmark.node
+    if node not in deployed:
+        raise ValueError(f"{benchmark.name}: {node} is not a deployed node {deployed}")
+    inputs = config.models[node].inputs or []
+    if len(inputs) != 1 or not inputs[0].startswith("inputs."):
+        raise ValueError(
+            f"{benchmark.name}: {node} must read one batch input to be measured "
+            f"alone, not {inputs}"
+        )
+    return node
+
+
+def _build_stage(step: RecipeStep, config: ExperimentConfig) -> Stage:
     match step:
         case FitStep(fit=fit):
             return FitStage(fit.name, fit.train_split, fit.val_split)
         case EvaluateStep(evaluate=evaluate):
             return EvaluateStage(evaluate.name, evaluate.split)
         case BenchmarkStep(benchmark=benchmark):
-            return BenchmarkStage(benchmark.name)
+            return BenchmarkStage(benchmark.name, _benchmark_node(benchmark, config))

@@ -1,14 +1,20 @@
 import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import torch
 from torch.utils.data import DataLoader
 
+from lwfm.core.graph import ModelNode
+from lwfm.core.names import resolve_all
 from lwfm.data.modules import DataModule
+from lwfm.evaluation.benchmarks import inference_cost
 from lwfm.orchestration.runcontext import RunContext
+from lwfm.results.events import RunEvent
 from lwfm.training.callbacks import ModelCheckpoint
 
 
@@ -157,5 +163,22 @@ class EvaluateStage(Stage):
 
 
 class BenchmarkStage(Stage):
+    """Writes `node`'s `inference_cost` on one val sample, on the trainer's device,
+    as the scalars `benchmark/<metric>`. `node` must read one batch input."""
+
+    def __init__(self, name: str, node: str) -> None:
+        super().__init__(name)
+        self.node = node
+
     def execute(self, ctx: RunContext) -> StageResult:
-        return StageResult({}, {}, "completed")
+        node = cast(ModelNode, ctx.execution_graph.nodes[self.node])
+        ctx.data_module.setup("val")
+        batch = next(iter(split_loader(ctx.data_module, "val")))
+        [inputs] = resolve_all(node.inputs, batch, {})
+        # A copy, as inference_cost changes its model's device and train/eval modes
+        cost = inference_cost(deepcopy(node.module), inputs[:1].to(ctx.trainer.device))
+        measurements = {f"benchmark/{metric}": value for metric, value in cost.items()}
+        for name, value in measurements.items():
+            ctx.output_router.write(RunEvent("scalar", name, value))
+
+        return StageResult({}, measurements, "completed")
