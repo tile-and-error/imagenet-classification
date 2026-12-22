@@ -82,7 +82,8 @@ def test_front_follows_the_direction_of_each_axis(students: Path) -> None:
     assert front_of(params) == [(5.0, 0.4), (11.0, 0.8)]
     assert front_of(latency) == [(3.0, 0.8)]  # vit_ti is slower and worse
     assert front_of(speed) == [(pytest.approx(1e3 / 3), 0.8), (900.0, 0.4)]
-    lowest = quality_vs_cost(trials, quality="val/top1", goal="min")["params_m"]
+    trials["objective.goal"] = "min"
+    lowest = quality_vs_cost(trials)["params_m"]
     assert isinstance(lowest, Figure)
     assert front_of(lowest) == [(5.0, 0.4)]
 
@@ -103,6 +104,18 @@ def test_a_compressed_student_is_not_pooled(tmp_path: Path, old: str, new: str) 
     rename_config(tmp_path / "e1/t0/t001_s0", old, new)
     points = cost_points(load_trials(tmp_path), "eval/val/top1", "latency_ms_median")
     assert list(points["cost"]) == [2.0, 4.0]
+
+
+def test_a_callback_setting_named_inputs_separates_students(tmp_path: Path) -> None:
+    # Losses and metrics have inputs too, but do not change the student
+    for run, sparsity in (("t000_s0", 0.5), ("t001_s0", 0.9)):
+        cost = DENSE | {"latency_ms_median": sparsity}
+        write_trial(tmp_path / "e1/t0" / run, [0.5], cost=cost)
+        prune = f'{{"params":{{"inputs":["student"],"sparsity":{sparsity}}}}}'
+        path = tmp_path / "e1/t0" / run
+        rename_config(path, '"callbacks":{}', f'"callbacks":{{"prune":{prune}}}')
+    points = cost_points(load_trials(tmp_path), "eval/val/top1", "latency_ms_median")
+    assert list(points["cost"]) == [0.5, 0.9]
 
 
 def test_different_flops_are_not_pooled(tmp_path: Path) -> None:
@@ -146,6 +159,21 @@ def test_page_shows_each_cost_and_names_the_missing_ones(
     )
 
 
+def test_an_experiment_without_a_cost_is_named_not_drawn(tmp_path: Path) -> None:
+    write_trial(tmp_path / "e1/t0/t000_s0", [0.5], cost=DENSE)
+    write_trial(tmp_path / "e2/t0/t000_s0", [0.5], name="e2", cost={"params_m": 1.0})
+    output = quality_vs_cost(load_trials(tmp_path))
+    params, size, note = (
+        output[k] for k in ("params_m", "size_mb", "Experiments not drawn")
+    )
+    assert isinstance(params, Figure) and isinstance(size, Figure)
+    assert [ax.get_title() for ax in params.axes] == ["e1", "e2"]
+    assert [ax.get_title() for ax in size.axes] == ["e1"]
+    assert isinstance(note, str) and "size_mb (e2); gflops (e2)." in note
+    # No setting varies, so the legend names the experiment
+    assert "e1 (1 seed)" in size.axes[0].get_legend_handles_labels()[1]
+
+
 def test_older_runs_without_an_objective_are_skipped(tmp_path: Path) -> None:
     write_trial(tmp_path / "a", [0.5], cost=DENSE)
     (tmp_path / "a/experiment.json").unlink()
@@ -181,3 +209,24 @@ def test_a_new_report_deletes_only_what_the_last_one_wrote(tmp_path: Path) -> No
         "written_files.txt",
     ]
     assert mine.read_text() == "mine"
+
+
+def test_an_edited_list_deletes_nothing_else(tmp_path: Path) -> None:
+    write_trial(tmp_path / "runs/e1/t0/t000_s0", [0.5])
+    report = tmp_path / "reports/x"
+    build_report(tmp_path / "runs", report)
+    (report / "sub.csv").mkdir()
+    outside = tmp_path / "outside.csv"
+    kept = [outside, report / "notes.md", report / "sub.csv/a.csv"]
+    for path in kept:
+        path.write_text("mine")
+    (report / "stale.csv").symlink_to(outside)
+    (report / "results_e1.csv").unlink()
+    (report / "results_e1.csv").symlink_to(outside)  # not listed, but written to
+    lines = ["../../outside.csv", str(outside), "", ".", "..", "notes.md", "sub.csv"]
+    lines += ["sub.csv/a.csv", "stale.csv"]
+    (report / "written_files.txt").write_text("\n".join(lines))
+    build_report(tmp_path / "runs", report)
+    assert [path.read_text() for path in kept] == ["mine"] * 3
+    assert not (report / "stale.csv").is_symlink()
+    assert not (report / "results_e1.csv").is_symlink()

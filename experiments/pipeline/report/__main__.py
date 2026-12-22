@@ -141,18 +141,25 @@ def _new_stem(name: str, files: Collection[str]) -> str:
 
 
 def _replace_files(report: Path, files: dict[str, Figure | pd.DataFrame]) -> None:
-    """Deletes the files the last report listed as its own, then writes these."""
+    """Deletes the tables and plots the last report listed as its own, then writes
+    these. Only looks inside the folder, as the list may have been edited."""
     report.mkdir(parents=True, exist_ok=True)
     listing = report / LISTING
     if listing.exists():
-        for file in listing.read_text().splitlines():
-            (report / file).unlink(missing_ok=True)
+        listed = listing.read_text().splitlines()
+        for path in list(report.iterdir()):
+            ours = path.name in listed and path.suffix in (".csv", ".png")
+            if ours and (path.is_file() or path.is_symlink()):
+                path.unlink()  # of a symlink, only the link
     listing.write_text("".join(f"{file}\n" for file in files))
     for file, content in files.items():
+        path = report / file
+        if path.is_symlink():  # writing would change the file it points to
+            path.unlink()
         if isinstance(content, Figure):
-            content.savefig(report / file, dpi=120)
+            content.savefig(path, dpi=120)
         else:
-            content.to_csv(report / file, index=False)
+            content.to_csv(path, index=False)
 
 
 def main() -> None:

@@ -7,7 +7,6 @@ Give each table `seeds`, `epochs` and `smoke` columns. Figures get theirs as a t
 """
 
 from collections.abc import Callable, Mapping
-from typing import Literal
 
 import pandas as pd
 from matplotlib.axes import Axes
@@ -110,11 +109,7 @@ def draw_curves(figure: SubFigure, trials: pd.DataFrame) -> None:
     axes[-1].legend(loc="center left", bbox_to_anchor=(1, 0.5), fontsize="small")
 
 
-def quality_vs_cost(
-    trials: pd.DataFrame,
-    quality: str | None = None,
-    goal: Literal["max", "min"] = "max",
-) -> dict[str, Figure | str]:
+def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
     """Quality against each cost: one point per configuration, one plot per experiment,
     and per device if the cost depends on it. Quality is the experiment's objective:
     the mean over seeds, with one sample standard deviation as the error bar (none for
@@ -130,35 +125,43 @@ def quality_vs_cost(
     models that are not deployed. A quantised or pruned version therefore counts as
     another student, whether the deployed model, a callback or the recipe sets it."""
     objective = ["objective.metric", "objective.goal"]
-    if quality is not None:  # e.g. "test/top1"
-        trials = trials.assign(**dict(zip(objective, (quality, goal), strict=True)))
     if not set(objective) <= set(trials.columns):  # only runs without settings
         return {"Skipped": "No trial recorded its objective."}
     experiments = list(trials.groupby(["name", *objective], sort=False))
 
     output: dict[str, Figure | str] = {}
+    empty = []
     for cost, label in COSTS.items():
-        plots = []
+        plots, unmeasured = [], []
         for _, group in experiments:
-            name, metric, better = group.iloc[0][["name", *objective]]
+            name, metric, goal = group.iloc[0][["name", *objective]]
             exact = cost in EXACT_COSTS
             for device in [None] if exact else group["device"].unique():
                 points = cost_points(group, f"eval/{metric}", cost, device)
                 title = str(name) if device is None else f"{name} on {device}"
-                plots.append((title, metric, better, group, points))
-        if all(points["cost"].isna().all() for *_, points in plots):
-            output[cost] = "Skipped: no trial has both this metric and its objective."
+                if points["cost"].count() == 0:
+                    unmeasured.append(title)
+                else:
+                    plots.append((title, metric, goal, group, points))
+        if len(plots) == 0:
+            output[cost] = "Skipped: no trial has both this cost and a score."
             continue
+        if len(unmeasured) > 0:
+            empty.append(f"{cost} ({', '.join(unmeasured)})")
         figure = Figure(figsize=(16, 4.5 * len(plots)), layout="constrained")
         rows = figure.subplots(len(plots), squeeze=False)[:, 0]
-        for ax, (title, metric, better, group, points) in zip(rows, plots, strict=True):
-            draw_front(ax, group, points, cost, better)
+        for ax, (title, metric, goal, group, points) in zip(rows, plots, strict=True):
+            draw_front(ax, group, points, cost, goal)
             missing = points["cost"].isna().sum()
             if missing > 0:
                 left_out = plural(missing, "configuration")
                 title += f" ({left_out} without this cost or a score not drawn)"
             ax.set(title=title, xlabel=label, ylabel=metric)
         output[cost] = figure
+    if len(empty) > 0:
+        output["Experiments not drawn"] = (
+            f"No trial of these has both the cost and a score: {'; '.join(empty)}."
+        )
     return output
 
 
@@ -167,13 +170,9 @@ def cost_points(
 ) -> pd.DataFrame:
     """Quality (mean, std and count over seeds) and pooled cost of each configuration
     in one experiment. The cost is NaN if not measured, on `device` if one is given."""
-    measured = trials if device is None else trials[trials["device"] == device]
     column = f"benchmark/{cost}"
-    if quality not in trials or column not in trials:
-        columns = ["mean", "std", "count", "cost"]
-        return pd.DataFrame(
-            index=list(dict.fromkeys(measured["config"])), columns=columns
-        )
+    trials = trials.reindex(columns=trials.columns.union([quality, column], sort=False))
+    measured = trials if device is None else trials[trials["device"] == device]
     # The median of equal values is exactly that value, unlike their mean, so equal
     # costs stay tied
     pools = measured.groupby(same_student(trials), dropna=False, sort=False)
@@ -241,10 +240,13 @@ def draw_front(
 def config_label(
     seeds: pd.DataFrame, settings: list[str], count: int | None = None
 ) -> str:
-    """Its values of `settings`, and its number of seeds (`count`, if some lack a
-    metric)."""
-    values = seeds.iloc[0][settings].dropna()
+    """Its values of `settings`, or its experiment if it has none, and its number of
+    seeds (`count`, if some lack a metric)."""
+    first = seeds.iloc[0]
+    values = first[settings].dropna()
     label = ", ".join(f"{address}={value}" for address, value in values.items())
+    if len(values) == 0:
+        label = first["name"]
     return f"{label} ({plural(len(seeds) if count is None else count, 'seed')})"
 
 
