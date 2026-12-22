@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Literal
 
 import pytest
 import torch
@@ -15,57 +14,19 @@ import yaml
 from torch import nn
 from torchmetrics.classification import MulticlassAccuracy
 
-from experiments.datamodule.fakeclassification import (
-    FakeClassificationDataModule,
-    FakeClassificationDataset,
-)
 from lwfm.core.config import ExperimentConfig
-from lwfm.core.types import Batch
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
 from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.runcontext import RunRecord
 from lwfm.orchestration.stages import StageResult
 
-from conftest import EXPERIMENT_YAML, K, assert_same_weights
+from conftest import EXPERIMENT_YAML, Crash, K, TinyData, assert_same_weights
 
-EPOCHS, SAMPLES, BATCH_SIZE, IMAGE_SIZE = 3, 16, 4, (2, 2)  # 4 batches per epoch
-
-type Crash = Literal["fit", "evaluate"] | None
+EPOCHS = 3
 
 
 # --- a tiny experiment ----------------------------------------------------------
-
-
-class KilledAfter(FakeClassificationDataset):
-    """The training samples, but raises once `reads` were read: a killed job."""
-
-    def __init__(self, reads: int):
-        super().__init__(0, SAMPLES, K, IMAGE_SIZE)
-        self.reads_left = reads
-
-    def __getitem__(self, index: int) -> Batch:
-        if self.reads_left == 0:
-            raise RuntimeError("job killed")
-        self.reads_left -= 1
-        return super().__getitem__(index)
-
-
-class TinyData(FakeClassificationDataModule):
-    """16 random 2x2 images per split, in batches of 4. With `crash`, fails like a
-    killed job: "fit" after 6 training batches (mid epoch 2), "evaluate" as soon as
-    that stage starts."""
-
-    def __init__(self, crash: Crash):
-        super().__init__(0, K, SAMPLES, SAMPLES, IMAGE_SIZE, BATCH_SIZE)
-        self.crash = crash
-
-    def setup(self, stage: str) -> None:
-        if self.crash == "evaluate" and stage == "val":  # only evaluate sets up "val"
-            raise RuntimeError("job killed")
-        super().setup(stage)
-        if self.crash == "fit" and stage == "fit":
-            self.train_dataset = KilledAfter(reads=6 * BATCH_SIZE)
 
 
 def config() -> ExperimentConfig:

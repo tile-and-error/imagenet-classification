@@ -1,6 +1,8 @@
 import shutil
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -9,6 +11,7 @@ from typing import cast
 import torch
 from torch.utils.data import DataLoader
 
+from lwfm.core.config import named_weights
 from lwfm.core.graph import ModelNode
 from lwfm.core.names import resolve_all
 from lwfm.data.modules import DataModule
@@ -50,6 +53,48 @@ def split_loader(data_module: DataModule, split: str) -> DataLoader:
     return loaders[split]()
 
 
+def checkpoint_dir(fit: str) -> Path:
+    """Within the run directory, with a folder in it per node. One per fit (stage
+    names are unique), so a later fit keeps an earlier one's checkpoints."""
+    return Path("checkpoints", fit)
+
+
+@contextmanager
+def loaded_weights(ctx: RunContext, weights: str) -> Iterator[None]:
+    """Gives the graph `<fit>.best` or `<fit>.last` for the length of a `with` block.
+    Its own weights then return, so a later fit starts where it would have anyway.
+
+    Every trained node is loaded, not only the deployed ones, so that a metric on a
+    training-only node (e.g. a probe) scores it at the same step as the student."""
+    fit, _, output = weights.partition(".")
+    graph = ctx.execution_graph
+    own_weights = deepcopy(graph.state_dict())
+    try:
+        if output == "last":
+            _load_last(ctx, fit)
+        else:
+            for node in ctx.config.trained_nodes:
+                best = ctx.output_dir / checkpoint_dir(fit) / node / "best.pt"
+                graph.deployable_model(node).load_state_dict(
+                    torch.load(best, map_location="cpu", weights_only=True)
+                )
+        yield
+    finally:
+        graph.load_state_dict(own_weights)
+
+
+def _load_last(ctx: RunContext, fit: str) -> None:
+    last = torch.load(
+        ctx.output_dir / _last_path(ctx, fit), map_location="cpu", weights_only=True
+    )
+    ctx.execution_graph.load_state_dict(last["graph"])
+
+
+def _last_path(ctx: RunContext, fit: str) -> Path:
+    # Every deployed node's last.pt holds the same training state: the first is read
+    return checkpoint_dir(fit) / ctx.config.deployed_nodes[0] / "last.pt"
+
+
 class FitStage(Stage):
     def __init__(
         self, name: str, train_split: str = "train", val_split: str | None = None
@@ -78,16 +123,32 @@ class FitStage(Stage):
             extra_config["scheduler_interval"] = ctx.config.scheduler.interval
 
         # Saved even after a crash: each deployed node's last weights, and with them
-        # the training state (last.pt) to resume from
-        nodes = ctx.config.deployed_nodes
+        # the training state (last.pt) to resume from. With validation, also each
+        # one's best weights, and the training-only nodes' if a stage will load them
+        deployed = ctx.config.deployed_nodes
+        nodes = list(deployed)
+        if f"{self.name}.best" in named_weights(ctx.config.recipe):
+            nodes += [n for n in ctx.config.trained_nodes if n not in deployed]
+        objective = ctx.config.objective
         checkpoints = [
-            ModelCheckpoint(ctx.output_dir, node, subdir=f"{self._dir}/{node}")
+            ModelCheckpoint(
+                ctx.output_dir,
+                node,
+                monitored_metric=None
+                if val_loader is None
+                else objective.metric.removeprefix("val/"),
+                goal=objective.goal,
+                subdir=str(checkpoint_dir(self.name) / node),
+                save_last=node in deployed,
+            )
             for node in nodes
         ]
         resume_from = None
         if ctx.resumed_from is not None:
-            last = ctx.resumed_from / self._last(nodes[0])
-            resume_from = last if last.exists() else None  # None: killed before it
+            last = ctx.resumed_from / _last_path(ctx, self.name)
+            if last.exists():  # else killed before it was saved: start again
+                resume_from = last
+                self._copy_best(ctx.resumed_from, ctx.output_dir, nodes)
         result = ctx.trainer.fit(
             graph,
             train_loader,
@@ -101,8 +162,9 @@ class FitStage(Stage):
             **extra_config,
         )
         # Paths relative to the output folder, so it can be moved
-        artefacts = {"state": str(self._last(nodes[0]))} | {
-            node: f"{self._dir}/{node}/last_weights.pt" for node in nodes
+        artefacts = {"state": str(_last_path(ctx, self.name))} | {
+            node: str(checkpoint_dir(self.name) / node / "last_weights.pt")
+            for node in deployed
         }
 
         return StageResult(
@@ -119,41 +181,48 @@ class FitStage(Stage):
         # The trained weights, for later stages; the checkpoints, so this run's
         # folder holds them too (and can itself be resumed)
         assert ctx.resumed_from is not None
-        shutil.copytree(ctx.resumed_from / self._dir, ctx.output_dir / self._dir)
-        last = torch.load(
-            ctx.output_dir / self._last(ctx.config.deployed_nodes[0]),
-            map_location="cpu",
-            weights_only=True,
-        )
-        ctx.execution_graph.load_state_dict(last["graph"])
+        fit_dir = checkpoint_dir(self.name)
+        shutil.copytree(ctx.resumed_from / fit_dir, ctx.output_dir / fit_dir)
+        _load_last(ctx, self.name)
         ctx.execution_graph.to(ctx.trainer.device)
 
-    @property
-    def _dir(self) -> str:
-        # One folder per fit (stage names are unique), so a later fit keeps an
-        # earlier one's checkpoints
-        return f"checkpoints/{self.name}"
-
-    def _last(self, node: str) -> Path:
-        # Every node's last.pt holds the same training state: the first is read
-        return Path(self._dir, node, "last.pt")
+    def _copy_best(self, source: Path, target: Path, nodes: Sequence[str]) -> None:
+        # last.pt holds the best value so far, but not the weights that reached it
+        for node in nodes:
+            best = checkpoint_dir(self.name) / node / "best.pt"
+            if (source / best).exists():  # else killed before the first validation
+                (target / best).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source / best, target / best)
 
 
 class EvaluateStage(Stage):
-    def __init__(self, name: str, split: str) -> None:
+    def __init__(
+        self,
+        name: str,
+        split: str,
+        weights: str,  # <fit>.best or <fit>.last
+        metrics: Sequence[str] | None = None,  # None: all
+    ) -> None:
         super().__init__(name)
         self.split = split
+        self.weights = weights
+        self.metrics = metrics
 
     def execute(self, ctx: RunContext) -> StageResult:
         ctx.data_module.setup("test" if self.split == "test" else "val")
-        result = ctx.evaluator.evaluate(
-            ctx.execution_graph,
-            split_loader(ctx.data_module, self.split),
-            ctx.metric_bindings,
-            device=ctx.trainer.device,  # one device per trial: the trainer's
-            output_sink=ctx.output_router,
-            split_name=self.split,
-        )
+        with loaded_weights(ctx, self.weights):
+            result = ctx.evaluator.evaluate(
+                ctx.execution_graph,
+                split_loader(ctx.data_module, self.split),
+                [
+                    binding
+                    for binding in ctx.metric_bindings
+                    if self.metrics is None or binding.name in self.metrics
+                ],
+                device=ctx.trainer.device,  # one device per trial: the trainer's
+                output_sink=ctx.output_router,
+                split_name=self.split,
+            )
 
         measurements = {
             f"{self.split}/{name}": value
@@ -172,12 +241,14 @@ class BenchmarkStage(Stage):
         self,
         name: str,
         node: str,
+        weights: str,  # <fit>.best or <fit>.last
         *,
         batch_sizes: Sequence[int] | None = None,  # None: inference_cost's default
         weight_bits: Mapping[str, int] | None = None,
     ) -> None:
         super().__init__(name)
         self.node = node
+        self.weights = weights
         self.measure = partial(inference_cost, weight_bits=weight_bits)
         if batch_sizes is not None:
             self.measure = partial(self.measure, batch_sizes=batch_sizes)
@@ -192,7 +263,8 @@ class BenchmarkStage(Stage):
         ctx.output_router.write(
             RunEvent("message", "benchmark/measured_on", measured_on)
         )
-        cost = self.measure(node.module, image)
+        with loaded_weights(ctx, self.weights):
+            cost = self.measure(node.module, image)
         measurements = {f"benchmark/{metric}": value for metric, value in cost.items()}
         for name, value in measurements.items():
             ctx.output_router.write(RunEvent("scalar", name, value))

@@ -66,6 +66,20 @@ Evaluator().evaluate(ExecutionGraph([restored]), val_loader, metrics, device=tor
 <div class="parts"><div class="part t"><h4>From PyTorch</h4><ul><li><code class="t">state_dict()</code> / <code class="t">torch.save</code> — the weights as a dict of tensors, in a file.</li><li><code class="t">torch.load(..., weights_only=True)</code> — loads tensors only, never code, so a checkpoint can't run anything.</li></ul></div><div class="part l"><h4>From lwfm (ours)</h4><ul><li><code class="l">ModelCheckpoint(run_dir, node, monitored_metric=None, goal="max")</code> — the run directory, which node to save, and which metric decides "best". <code>save_last=False</code> skips <code>last.pt</code> and <code>last_weights.pt</code>.</li><li><strong>Paths are relative</strong> to the run directory, so a run folder can be moved without breaking its records.</li><li><code class="l">save_artifact(run_dir, relative_path, write, sink, name=...)</code> — the same two steps for any file, e.g. a plot. Writes are atomic: a killed job leaves the previous file intact.</li></ul></div></div>
 <div class="why"><strong>Why?</strong> A file plus an event keeps the record small and readable, and lets each sink decide what an artifact means: the console prints it, and a future MLflow sink could upload it. Only the student is saved as "best": that is the model we ship and benchmark. To compare runs at a fixed schedule, leave <code>monitored_metric</code> unset and use <code>last_weights.pt</code>, so every run stops at the same point.</div>
 
+<h3>In a recipe</h3>
+<p>An experiment built from YAML needs no callback: each <code>fit</code> stage saves these files for every deployed node in <code>checkpoints/&lt;fit&gt;/&lt;node&gt;/</code>, with the YAML's <code>objective</code> deciding "best". A later stage names the weights it wants.</p>
+<pre class="code"><code class="language-yaml">recipe:
+  - fit: {val_split: val}                       # fit.best needs a val_split
+  - evaluate: {weights: fit.best, split: val}   # or fit.last
+  - benchmark: {weights: fit.best}</code></pre>
+<table>
+  <tr><th>Rule</th><th>Because</th></tr>
+  <tr><td>Every node that is not frozen is loaded, all from the same step. When a stage names <code>fit.best</code>, that fit also saves <code>best.pt</code> for training-only nodes, such as a probe or projector.</td><td>a metric that reads a probe would mislead if the probe came from a different step than the student</td></tr>
+  <tr><td>"Best" is the step with the best <code>objective</code>, for every metric.</td><td>one step gives one model; another metric may have peaked elsewhere</td></tr>
+  <tr><td>The weights are loaded for that stage only.</td><td>a later fit carries on from where the previous one ended, whatever was scored in between</td></tr>
+  <tr><td><code>fit.best</code> without a <code>val_split</code>, or an unknown name in <code>evaluate.metrics</code>, is refused when the YAML is loaded.</td><td>a mistake costs seconds, not a run</td></tr>
+</table>
+
 </main>
 <nav class="pager"><a rel="prev" href="16-distillation.html">← 16. Distillation</a><a rel="next" href="18-settings-and-checks.html">18. Settings, sweeps and checks →</a></nav>
 <script>hljs.highlightAll();</script>

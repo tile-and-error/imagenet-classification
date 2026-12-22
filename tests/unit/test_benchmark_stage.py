@@ -34,11 +34,17 @@ def small() -> nn.Module:
     return nn.Sequential(nn.Flatten(), nn.Linear(12, K))
 
 
+def pruned() -> nn.Module:
+    model = small()
+    prune.l1_unstructured(model.get_submodule("1"), "weight", amount=0.5)
+    return model
+
+
 def head() -> nn.Module:
     return nn.Linear(K, K)
 
 
-MODELS = {"student": student, "small": small, "head": head}
+MODELS = {"student": student, "small": small, "pruned": pruned, "head": head}
 
 
 def build(
@@ -120,16 +126,17 @@ def test_the_run_records_what_it_was_measured_on(tmp_path: Path) -> None:
     assert event.name not in summary  # which holds numbers only
 
 
-def test_a_student_pruned_straight_after_the_fit_is_measured(tmp_path: Path) -> None:
-    with build(tmp_path, QUICK) as trial:
-        FitStage("fit").execute(trial.context)
-        model = trial.context.execution_graph.deployable_model("student")
-        layer = model.get_submodule("1")
-        prune.l1_unstructured(layer, "weight", amount=0.5)
-        stage = BenchmarkStage("pruned", "student", batch_sizes=[])
-        measured = stage.execute(trial.context).measurements
+def test_a_pruned_model_is_measured(tmp_path: Path) -> None:
+    # Not frozen, so a training forward leaves a weight that deepcopy alone refuses
+    trainable = node() | {"frozen": False}
+    with build(tmp_path, QUICK | {"node": "pruned"}, pruned=trainable) as trial:
+        measured = trial.run()[-1].measurements
+        layer = trial.context.execution_graph.deployable_model("pruned").get_submodule(
+            "1"
+        )
 
-    assert measured["benchmark/params_m"] == pytest.approx(PARAMS["student"] / 1e6)
+    assert measured["benchmark/params_m"] == pytest.approx(PARAMS["small"] / 1e6)
+    assert not layer.weight.is_leaf
     assert prune.is_pruned(layer)
 
 
@@ -155,13 +162,16 @@ def test_an_unsuitable_node_is_refused_before_training(
 
 def test_the_model_is_left_as_it_was(tmp_path: Path) -> None:
     with build(tmp_path, QUICK) as trial:
+        FitStage("fit").execute(trial.context)
         model = trial.context.execution_graph.deployable_model("student")
         model.train()
         model.get_submodule("2").eval()  # e.g. a layer fine-tuned in eval mode
         modes = [module.training for module in model.modules()]
         weights = {name: value.clone() for name, value in model.state_dict().items()}
 
-        BenchmarkStage("again", "student", batch_sizes=[]).execute(trial.context)
+        BenchmarkStage("again", "student", "fit.last", batch_sizes=[]).execute(
+            trial.context
+        )
 
     assert [module.training for module in model.modules()] == modes
     for name, value in model.state_dict().items():

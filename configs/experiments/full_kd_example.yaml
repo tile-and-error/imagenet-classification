@@ -153,10 +153,16 @@ training:
 # ---------------------------------------------------------------------------
 # Recipe (optional): stages run in order. Each is a single-key mapping whose key
 # is its type. Its name is its type unless `name` is given; names are unique.
-# Outputs are fixed by the type: fit -> best, last (deployable weights of every
-# deployed node) and state (resumable). <stage>.<output> is the only artifact
-# reference and must name an output of an earlier stage (spec). Splits are plain
-# names (train, val, test) chosen from the data module.
+# <fit>.best and <fit>.last are the only weights a later stage can name, and the fit
+# must come before it (spec):
+#   best  from the validation with the best objective, so the fit needs val_split (spec)
+#   last  from the end of that fit, even if another fit has run since
+# Both hold every node that is not frozen, all from the same step. So a metric on a
+# training-only node (a probe, a projector) scores it as it was beside that student,
+# although "best" is chosen by the objective alone. The weights are loaded for that
+# stage only: a later fit always carries on from where the previous fit ended.
+#
+# Splits are plain names (train, val, test) chosen from the data module.
 #
 # Omitting `recipe` runs the default: fit (train, val), evaluate fit.best on val,
 # benchmark fit.best. This one spells every option out.
@@ -164,12 +170,12 @@ training:
 recipe:
   - fit:
       train_split: train
-      val_split: val # optional: without it, no validation during fit
+      val_split: val # optional: without it, no validation during fit and no fit.best
   - evaluate:
       name: eval_best # needed: two evaluate stages can't both be "evaluate"
       weights: fit.best
       split: val # an experiment run with combinations may not use test (spec)
-      metrics: [ema_top1, ema_top5] # optional; default all
+      metrics: [ema_top1, ema_top5] # optional, names from metrics (spec); default all
   - evaluate:
       name: eval_last
       weights: fit.last

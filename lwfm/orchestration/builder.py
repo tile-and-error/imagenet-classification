@@ -17,6 +17,7 @@ from lwfm.core.config import (
     ExperimentConfig,
     FitStep,
     RecipeStep,
+    named_weights,
 )
 from lwfm.core.graph import ExecutionGraph, ModelNode
 from lwfm.core.types import Batch
@@ -28,7 +29,13 @@ from lwfm.orchestration.experiment import Experiment, Trial
 from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.recipe import Recipe
 from lwfm.orchestration.runcontext import RunContext, RunRecord
-from lwfm.orchestration.stages import BenchmarkStage, EvaluateStage, FitStage, Stage
+from lwfm.orchestration.stages import (
+    BenchmarkStage,
+    EvaluateStage,
+    FitStage,
+    Stage,
+    checkpoint_dir,
+)
 from lwfm.results.router import OutputRouter
 from lwfm.results.sinks import ConsoleSink, LocalFileSink, OutputSink
 from lwfm.training.trainer import Trainer, seed_everything
@@ -149,6 +156,7 @@ class ExperimentBuilder:
         )
         if len(record.completed_stages) == len(config.recipe):
             raise ValueError(f"{trial_dir} completed every stage: nothing to resume")
+        _check_best_saved(trial_dir, config, record.completed_stages)
         started_at = datetime.now(UTC)
         output_dir = (
             output_root
@@ -287,6 +295,23 @@ def _check_buildable(
             _benchmark_node(step.benchmark, config)
 
 
+def _check_best_saved(
+    trial_dir: Path, config: ExperimentConfig, completed_stages: Sequence[str]
+) -> None:
+    remaining = config.recipe[len(completed_stages) :]
+    for weights in sorted(named_weights(remaining)):
+        fit, _, output = weights.partition(".")
+        if output != "best" or fit not in completed_stages:
+            continue
+        paths = [checkpoint_dir(fit) / n / "best.pt" for n in config.trained_nodes]
+        missing = [str(path) for path in paths if not (trial_dir / path).exists()]
+        if len(missing) > 0:
+            raise FileNotFoundError(
+                f"{trial_dir} can't be resumed: {weights} needs {missing}. It "
+                "was run before lwfm saved the best weights, so start it again"
+            )
+
+
 def _check_factories(
     section: str, entries: Iterable[str], factories: Iterable[str]
 ) -> None:
@@ -351,11 +376,14 @@ def _build_stage(step: RecipeStep, config: ExperimentConfig) -> Stage:
         case FitStep(fit=fit):
             return FitStage(fit.name, fit.train_split, fit.val_split)
         case EvaluateStep(evaluate=evaluate):
-            return EvaluateStage(evaluate.name, evaluate.split)
+            return EvaluateStage(
+                evaluate.name, evaluate.split, evaluate.weights, evaluate.metrics
+            )
         case BenchmarkStep(benchmark=benchmark):
             return BenchmarkStage(
                 benchmark.name,
                 _benchmark_node(benchmark, config),
+                benchmark.weights,
                 batch_sizes=benchmark.batch_sizes,
                 weight_bits=benchmark.weight_bits,
             )
