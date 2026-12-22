@@ -18,3 +18,4 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-11 | T-12 | `experiments/utils/data/images.py:37-44` | docstring should add: the order is shared only while nothing else in the main process draws from `random` | T-28 |
 | R-12 | T-06 | `report/__main__.py:111,118` | experiments `a/b` and `a_b` write the same CSV, and `#`, `?` or `%` in a name breaks its link | T-10 |
 | R-13 | T-06 | `report/__main__.py:59` | CSVs from an earlier report stay in the folder; delete old outputs first | T-10 |
+| R-14 | T-23 | `inference_cost` batch-size search | can take minutes on a CPU; CPU smoke configs should set F-20's `batch_sizes` | T-31 |

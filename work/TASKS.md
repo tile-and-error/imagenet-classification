@@ -8,7 +8,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-02 | 0 | Research `kd-feature` | topic file exists, covering the projector choice and CNN-ViT pairs | researcher | | done |
 | T-03 | 0 | Research `kd-multi-teacher` | topic file exists, covering aggregation of logits and of features | researcher | | done |
 | T-04 | 0 | Research `evaluation` | topic file exists, covering each cost metric in PROMPT.md and how to measure it fairly | researcher | | done |
-| T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | review (merged; test-only fix f99ade8 not yet reviewed) |
+| T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | done |
 | T-06 | 0 | Report loader, results table and training curves | one command turns a runs folder into `reports/<name>/`; tested on a small fake runs folder | experiment-developer | | done |
 | T-07 | 0 | Review the run folder's contents and the `lwfm` interfaces that `experiments/utils` uses | ranked findings and any framework proposals handed back | senior-reviewer | | done |
 | T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | doing |
@@ -19,14 +19,14 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-13 | 0 | F-01 benchmark stage | the stage writes `benchmark/<metric>` for the named node | framework-developer | F-01 | done |
 | T-14 | 0 | Resume command and cluster script for the pipeline | `experiments.pipeline.run` can resume a trial, and be submitted | experiment-developer | T-05 | doing |
 | T-15 | 0 | F-02 best weights | recipes naming `fit.best` score those weights, resume included | framework-developer | T-13 | todo |
-| T-16 | 0 | F-03 skip unread nodes, then drop `drop_unused` | an unread frozen teacher is not built, per row | framework-developer | T-15, T-05, F-03 amendment | todo |
+| T-16 | 0 | F-03 as approved: skip frozen nodes that no active loss, metric or needed node reads | such a teacher is not built, per row; `drop_unused` stays, since a metric still keeps its teacher | framework-developer | T-15, T-05 | todo |
 | T-17 | 1 | Correct E2's settings from T-01: `dist.weight` 2.0, DKD beta {0.5, 1, 2} at T = 1, `T` exposed; sweep loss with teacher | sweep updated, with the reason in comments | experiment-developer | T-05, T-24 | todo |
 | T-18 | 1 | Logit KD additions KDL-02, 03, 04, 07 | see `RESEARCH_kd-logit.md`; split when started | experiment-developer | T-17 | todo |
 | T-19 | 1 | Label-only baselines tuned per student (AdamW for `vit_ti`) | baseline sweep per student in `sweeps.py` | experiment-developer | T-05 | todo |
 | T-20 | 0 | Save per-image predictions and named/"other" recall for paired comparison | see EVAL items in `RESEARCH_evaluation.md` | experiment-developer | T-05, T-06 | todo |
 | T-21 | 1 | Feature KD: projector `kind`/`out_norm`, teacher normalisation and centring, `cos.weight` sweep 1/5/25 (KDF-01, 02) | see `RESEARCH_kd-feature.md` | experiment-developer | T-11 | todo |
 | T-22 | 1 | RSD loss for CNN-ViT pairs (KDF-03) | known-value test, YAML entry, smoke config | experiment-developer | T-21 | todo |
-| T-23 | 0 | F-17 correct and extend `inference_cost` | FLOPs match two hand-derived ViT values; throughput, peak memory and nominal size reported; caller's model unchanged | framework-developer | F-17 | review |
+| T-23 | 0 | F-17 correct and extend `inference_cost` | FLOPs match two hand-derived ViT values; throughput, peak memory and nominal size reported; caller's model unchanged | framework-developer | F-17 | review (round 1: 2 blocking fixes, to send when T-25 finishes) |
 | T-24 | 1 | F-16 per-class weights in `DKD` | known-value test; default unchanged | framework-developer | F-16 | todo |
 | T-25 | 0 | F-08 save `last.pt` during a fit, and F-14 failure traceback | a killed fit can be resumed; a failed trial's folder holds the traceback | framework-developer | T-13 | doing |
 | T-26 | 0 | F-10 stage labels, with the report loader following | two evaluate stages keep both scores in `summary.json` | framework-developer | T-06, T-13 | todo |
@@ -34,6 +34,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-28 | 0 | F-11 run manifest, used by the pipeline's `run.py` | dataset, split, batch size and commit are in every run folder | framework-developer | T-05, T-13 | todo |
 | T-29 | 1 | F-05 callbacks from the YAML | skip and log when the loss has weight 0; unknown loss is an error | framework-developer | T-27 | todo |
 | T-30 | 0 | Add a benchmark stage to the pipeline recipes | smoke and full recipes write `benchmark/<metric>` | experiment-developer | T-05, T-13 | doing (with T-14) |
+| T-31 | 0 | F-20 finish the benchmark stage | device and dtype in the run folder; works on a pruned student; optional `batch_sizes` and `weight_bits` in the YAML | framework-developer | T-23, F-20 | todo |
 
 # Jobs for the user
 
