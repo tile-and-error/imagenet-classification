@@ -16,7 +16,10 @@ from lwfm.orchestration.stages import BenchmarkStage
 
 from conftest import EXPERIMENT_YAML, K, YamlValue
 
-COSTS = {"params_m", "size_mb", "gflops", "latency_ms_median", "latency_ms_p95"}
+COSTS = {
+    *("params_m", "size_mb", "gflops", "latency_ms_median", "latency_ms_p95"),
+    *("throughput_img_s", "throughput_batch", "throughput_spread"),
+}
 PARAMS = {"student": 12 * 4 + 4 + 4 * K + K, "small": 12 * K + K}
 
 
