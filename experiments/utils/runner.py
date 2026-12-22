@@ -63,7 +63,16 @@ def _used[T](factories: Mapping[str, T], entries: Iterable[str]) -> dict[str, T]
 
 def run(path: Path, data: ImageData, rows: HyperparameterTable | None = None) -> None:
     """Runs a YAML experiment: a trial per row and seed, or as written without rows."""
-    config = ExperimentConfig.model_validate(yaml.safe_load(path.read_text()))
+    run_config(load_config(path), data, rows)
+
+
+def load_config(path: Path) -> ExperimentConfig:
+    return ExperimentConfig.model_validate(yaml.safe_load(path.read_text()))
+
+
+def run_config(
+    config: ExperimentConfig, data: ImageData, rows: HyperparameterTable | None = None
+) -> None:
     ExperimentBuilder.build(
         config,
         None if rows is None else HyperParameters(rows),

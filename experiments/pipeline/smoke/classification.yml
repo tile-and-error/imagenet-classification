@@ -1,0 +1,107 @@
+# Smoke test: ../classification.yml cut to one epoch per trial, on the real data and
+# teacher. It shows that a job works from start to finish; its scores mean nothing.
+#     python -m experiments.pipeline.run smoke/classification --sweep smoke
+# Any other sweep runs on it too. Only the name, scheduler and training differ from the
+# full file, which explains each option; a test keeps the rest the same.
+schema_version: 1
+name: smoke_classification
+seeds: [0]
+
+models:
+  student:
+    inputs: [inputs.image]
+    outputs: [logits, embed]
+    deploy: true
+    params:
+      name: resnet18
+  teacher:
+    inputs: [inputs.image]
+    outputs: [logits, embed]
+    frozen: true
+    params:
+      name: resnet50
+      variant: logits
+  projector:
+    inputs: [student.embed]
+    outputs: [embed]
+    params:
+      in_dim: 512
+      out_dim: 2048
+  probe:
+    inputs: [student.embed]
+    outputs: [logits]
+    params:
+      in_features: 512
+
+losses:
+  ce:
+    inputs: [student.logits, targets.class]
+    params:
+      weight: 0.1
+  kd:
+    inputs: [student.logits, teacher.logits, targets.class]
+    params:
+      weight: 0.9
+      T: 4.0
+      class_weighted: false
+  dkd:
+    inputs: [student.logits, teacher.logits, targets.class]
+    params:
+      weight: 0.0
+      alpha: 0.5
+      beta: 0.5
+  dist:
+    inputs: [student.logits, teacher.logits]
+    params:
+      weight: 0.0
+      beta: 1.0
+      gamma: 1.0
+  cos:
+    inputs: [projector.embed, teacher.embed]
+    params:
+      weight: 0.0
+  mse:
+    inputs: [projector.embed, teacher.embed]
+    params:
+      weight: 0.0
+      teacher: resnet50
+  probe_ce:
+    inputs: [probe.logits, targets.class]
+    params:
+      weight: 0.0
+
+metrics:
+  bal_acc:
+    inputs: [student.logits, targets.class]
+  macro_f1:
+    inputs: [student.logits, targets.class]
+  top1:
+    inputs: [student.logits, targets.class]
+  probe_bal_acc:
+    inputs: [probe.logits, targets.class]
+  embed_cos:
+    inputs: [projector.embed, teacher.embed]
+
+optimizer:
+  params:
+    name: sgd
+    lr: 0.1
+    weight_decay: 5.0e-4
+
+scheduler:
+  interval: step
+  params:
+    schedule: one_cycle
+    total_steps: 68
+    warmup_steps: 14
+
+objective:
+  metric: val/bal_acc
+  goal: max
+
+training:
+  max_epochs: 1
+
+recipe:
+  - fit: {train_split: train, val_split: val}
+  - evaluate: {weights: fit.last, split: val}
