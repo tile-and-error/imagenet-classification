@@ -14,7 +14,7 @@ Risk: low. Runs that list a benchmark stage take slightly longer.
 Review note (T-07): Honour `benchmark.node`, which is validated then dropped (builder.py:330). `inference_cost` itself is wrong for int8 and ViT attention: see F-17. Two benchmarked models need F-10.
 
 ## F-02 Save `fit.best` and load the weights a stage names
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-15; not yet run on CUDA)
 Problem: `FitStage` never gives `ModelCheckpoint` a metric, so no best weights are saved.
 `EvaluateStage` and `BenchmarkStage` never receive `weights`, so a recipe asking for
 `fit.best` silently scores the last weights in memory.
@@ -43,6 +43,7 @@ Change: to be designed after the `quantisation` and `pruning` research. Likely a
 stage that calls a registered factory on a deployed node and publishes new weights.
 Saves: a second pipeline for compressed models.
 Risk: high. Quantised modules may not load from a plain `state_dict`. Do not approve yet.
+Note (T-15): a model changed in memory after a fit no longer matches that fit's saved weights, so a benchmark that names them fails. The compression stage must publish its own weights.
 
 ## F-05 Build the callbacks listed in the YAML
 Status: approved (user, 2026-12-22); if a callback's loss has weight 0, skip the callback and log it; a loss not in the YAML is an error
@@ -172,15 +173,29 @@ Risk: low to medium. Changes DIST slightly when predictions are near uniform. Ne
 As built: each norm is floored at 0.1 * mean, not a fixed value, because no fixed value suits both 11 and 1000 classes. DIST departs from the paper only for near-constant predictions.
 
 ## F-22 Record a trial that fails while it is being built
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: from the T-25 review. The sinks open before `LossComposer` and `Recipe` are built (builder.py:245), so if every loss weight is 0, or two stages share a name, the folder says `running` forever with no traceback (both reproduced).
 Change: build the loss composer and the recipe before the sinks. YAML unchanged.
 Saves: mistaking a failed trial for one that is still running.
 Risk: low.
 
 ## F-23 Exact resume after a crash with BatchNorm
-Status: proposed
+Status: note only (user, 2026-12-22): fix it only if the change is absolutely tiny; otherwise add a comment at the relevant code saying this can happen. Not important now
 Problem: from the T-25 review. After a Python exception or Ctrl-C between a forward pass and the optimizer step, `on_fit_end` (callbacks.py:282) replaces an exact `last.pt` with one whose BatchNorm statistics already include the lost batch. Hard kills are unaffected.
 Change: keep the last periodic checkpoint in that case, or qualify "exactly" in the documentation (trainer.py:62).
 Saves: nothing in experiments.
 Risk: low. The effect is slight.
+
+## F-24 Name the CPU and the GPU in use in the manifest
+Status: proposed
+Problem: from T-34. `manifest.json` holds only the OS platform and GPU 0's name, so timings from two CPU models on one OS are pooled, and a run on another GPU is credited to GPU 0.
+Change: record the CPU model and the name of the device the trial used.
+Saves: nothing now; the pipeline only uses `cuda:0`.
+Risk: low. Low priority.
+
+## F-25 Blocking copies to MPS
+Status: rejected (user, 2026-12-22): the target is the CUDA cluster, so no work goes into Mac support. Do not trust training runs on MPS
+Problem: from T-15. `to_device` (lwfm/core/batch.py) copies unpinned batches with `non_blocking=True`. On MPS a tiny test trial then trained on corrupt data: mean logits near 1e32, against 0.01 with blocking copies. Any earlier MPS result is suspect.
+Change: `non_blocking` only when the device is CUDA.
+Saves: nothing in experiments; makes local Mac runs valid.
+Risk: low. MPS copies are slightly slower.

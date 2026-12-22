@@ -126,7 +126,7 @@ nothing is yet known about which settings work.
 **Traps**
 
 - The reference YAML documents features that do not exist yet. See `work/FRAMEWORK.md`
-  before relying on `fit.best`, `benchmark`, `callbacks`, `ema_of` or `evaluate.weights`.
+  before relying on `callbacks` or `ema_of`.
 - Every node in the graph runs on every batch, even if its loss weight is 0. An unused
   teacher still costs its full forward pass.
 - `.gitignore` has `data*/`, which matches `lwfm/data/`. New files there are skipped by
