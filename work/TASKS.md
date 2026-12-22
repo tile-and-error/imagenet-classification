@@ -8,7 +8,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-02 | 0 | Research `kd-feature` | topic file exists, covering the projector choice and CNN-ViT pairs | researcher | | done |
 | T-03 | 0 | Research `kd-multi-teacher` | topic file exists, covering aggregation of logits and of features | researcher | | done |
 | T-04 | 0 | Research `evaluation` | topic file exists, covering each cost metric in PROMPT.md and how to measure it fairly | researcher | | done |
-| T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | doing (merged, but 6 of its tests fail with T-12; fix in progress) |
+| T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | review (merged; test-only fix f99ade8 not yet reviewed) |
 | T-06 | 0 | Report loader, results table and training curves | one command turns a runs folder into `reports/<name>/`; tested on a small fake runs folder | experiment-developer | | review |
 | T-07 | 0 | Review the run folder's contents and the `lwfm` interfaces that `experiments/utils` uses | ranked findings and any framework proposals handed back | senior-reviewer | | done |
 | T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | todo |
@@ -39,7 +39,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 
 | ID | Command | Look for | Status |
 |---|---|---|---|
-| J-01 | `python -m experiments.pipeline.run smoke/classification --sweep smoke` on a GPU machine | 8 folders `t000_s0` to `t007_s0` under `runs/smoke_classification_smoke/<time>/`, each `status.json` completed | wait for the T-05 fix, and better after T-14, which adds the cluster script and cost metrics |
+| J-01 | `python -m experiments.pipeline.run smoke/classification --sweep smoke` on a GPU machine | 8 folders `t000_s0` to `t007_s0` under `runs/smoke_classification_smoke/<time>/`, each `status.json` completed | can run now; better after T-14, which adds the cluster script and cost metrics |
 
 # Resume here
 
@@ -47,8 +47,8 @@ State when the usage limit was reached, 2026-12-22. Check each branch's log firs
 
 | Task | Branch | Next step |
 |---|---|---|
-| T-05 | `worktree-agent-a5aa345fb7f1ee47d` | `kd-pipeline` has 6 failing tests in `test_pipeline.py`: the fixture patches `images.DataLoader`, but T-12's `TrainLoader` is used for training. Merge the fix, then run the full tests before committing |
-| T-06 | `worktree-agent-acc4af5a72b45ed72` | approved in round 2 at 5a76d3d. Merge once the T-05 fix is in and the tests pass |
+| T-05 | merged, 357 tests pass | have `senior-reviewer` check the test-only fix f99ade8, then mark it done |
+| T-06 | `worktree-agent-acc4af5a72b45ed72` | approved in round 2 at 5a76d3d. Ready to merge now |
 | T-23 | find it with `git worktree list` | F-17 was being built, including the pruned and parametrised cases; then `senior-reviewer` |
 
 Then start T-08, and T-14 with T-30. Ask the user about the F-03 amendment (before T-16) and F-19 (before phase 2).
