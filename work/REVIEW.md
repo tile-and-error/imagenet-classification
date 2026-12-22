@@ -21,3 +21,4 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-14 | T-23 | `inference_cost` batch-size search | can take minutes on a CPU; CPU smoke configs should set F-20's `batch_sizes` | T-31 |
 | R-15 | T-25 | `examples/trainer.ipynb`, `student_spare_ema.ipynb` | stored outputs show the old event name and save steps; re-run them | user |
 | R-16 | T-14 | `experiments/utils/paths.py` | a comment should also name `pipeline.sbatch` | T-28 |
+| R-17 | T-14 | cost metrics in the report | rows with the same student differ in latency and throughput only by noise; pool cost per student before drawing a Pareto front | T-10 |

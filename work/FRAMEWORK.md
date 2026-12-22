@@ -79,7 +79,7 @@ Saves: signal handling in every experiment, and lost GPU time.
 Risk: low. Must run after other callbacks. Files are large (192 MB in the smoke run, 102 MB of it the frozen teacher).
 
 ## F-09 Resume a whole sweep
-Status: proposed
+Status: proposed (user, 2026-12-22: not yet)
 Problem: `resume` takes one trial and `build` always starts a new folder (builder.py:74), so a killed sweep restarts from row 0.
 Change: `ExperimentBuilder.build(..., resume_dir=Path(...))` skips completed trials, resumes partial ones and runs the rest.
 Saves: per-experiment bookkeeping; replaces `skip_if_completed`.
@@ -163,7 +163,7 @@ Saves: a custom benchmark script for quantised and pruned students.
 Risk: low. The new YAML fields are optional.
 
 ## F-21 Finite DIST gradient at uniform predictions
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: from T-08 (S-01). torchvision zero-initialises the ViT head, so `vit_ti` starts with uniform predictions, and `pearson` (lwfm/techniques/distillation.py) divides by |a||b| + 1e-8 with |a| = 0. The first gradient norm is 4.4e7 (resnet18: 17), and training with SGD on random data was NaN by step 4.
 Change: clamp each norm in `pearson`, e.g. `clamp_min(1e-4)`; the value needs testing. YAML unchanged.
 Saves: a special ViT head initialisation in `experiments/`.
