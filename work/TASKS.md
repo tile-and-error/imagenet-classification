@@ -27,7 +27,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-21 | 1 | Feature KD: projector `kind`/`out_norm`, teacher normalisation and centring, `cos.weight` sweep 1/5/25 (KDF-01, 02) | see `RESEARCH_kd-feature.md` | experiment-developer | T-11 | todo |
 | T-22 | 1 | RSD loss for CNN-ViT pairs (KDF-03) | known-value test, YAML entry, smoke config | experiment-developer | T-21 | todo |
 | T-23 | 0 | F-17 correct and extend `inference_cost` | FLOPs match two hand-derived ViT values; throughput, peak memory and nominal size reported; caller's model unchanged | framework-developer | F-17 | done |
-| T-24 | 1 | F-16 per-class weights in `DKD` | known-value test; default unchanged | framework-developer | F-16 | review |
+| T-24 | 1 | F-16 per-class weights in `DKD` | known-value test; default unchanged | framework-developer | F-16 | done |
 | T-25 | 0 | F-08 save `last.pt` during a fit, and F-14 failure traceback | a killed fit can be resumed; a failed trial's folder holds the traceback | framework-developer | T-13 | done |
 | T-26 | 0 | F-10 stage labels, with the report loader following | two evaluate stages keep both scores in `summary.json` | framework-developer | T-06, T-13 | todo |
 | T-27 | 0 | F-12 scheduler length, then F-06 batch limits | `total_steps` leaves every YAML; limits settable from the YAML | framework-developer | T-05, T-13 | todo |
@@ -35,7 +35,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-29 | 1 | F-05 callbacks from the YAML | skip and log when the loss has weight 0; unknown loss is an error | framework-developer | T-27 | todo |
 | T-30 | 0 | Add a benchmark stage to the pipeline recipes | smoke and full recipes write `benchmark/<metric>` | experiment-developer | T-05, T-13 | doing (with T-14) |
 | T-31 | 0 | F-20 finish the benchmark stage | device and dtype in the run folder; works on a pruned student; optional `batch_sizes` and `weight_bits` in the YAML | framework-developer | T-23, F-20 | doing |
-| T-32 | 1 | F-21 finite DIST gradient, then remove the expected failure in the build test | `vit_ti` with DIST has a finite, ordinary gradient norm | framework-developer | F-21, T-08 | review (with T-24) |
+| T-32 | 1 | F-21 finite DIST gradient, then remove the expected failure in the build test | `vit_ti` with DIST has a finite, ordinary gradient norm | framework-developer | F-21, T-08 | doing (fix merged; the expected failure in T-08's test is still to be removed) |
 | T-33 | 0 | A sweep row that sets a parameter of a model `drop_unused` removed should not stop the sweep | a KD-only sweep over students, setting `projector.in_dim`, runs | experiment-developer | T-14 | todo |
 
 # Jobs for the user
