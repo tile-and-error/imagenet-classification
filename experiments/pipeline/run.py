@@ -11,7 +11,7 @@ data are not recorded: they come from `make_data` and the split's files in data/
 resume with both as they were.
 """
 
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -21,6 +21,11 @@ from experiments.utils.data.splits import make_split
 from experiments.utils.runner import load_config, resume_trial, run_config
 from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.hyperparameters import HyperParameters, HyperparameterTable
+
+HERE = Path(__file__).parent
+TASKS = sorted(
+    path.relative_to(HERE).with_suffix("").as_posix() for path in HERE.rglob("*.yml")
+)
 
 
 def for_sweep(config: ExperimentConfig, name: str, sweep: Sweep) -> ExperimentConfig:
@@ -106,23 +111,35 @@ def make_data() -> ImageData:
     return ImageData("tiny-imagenet", split)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def parse_args(argv: Sequence[str] | None = None) -> Namespace:
+    """Exits on bad arguments. submit.sh also calls this, before it queues a job."""
     parser = ArgumentParser(description="Run the pipeline on one task.")
-    parser.add_argument("task", nargs="?", help="a YAML file here, without .yml")
+    parser.add_argument("task", nargs="?", choices=TASKS, help="a YAML file here")
     parser.add_argument("--sweep", choices=SWEEPS, help="default: the YAML as written")
     parser.add_argument(
-        "--resume", type=Path, metavar="TRIAL", help="a stopped trial's folder in runs/"
+        "--resume",
+        type=Path,
+        metavar="TRIAL",
+        help="a stopped trial's folder in runs/. Its data are not recorded, so "
+        "make_data must be unchanged. On a GPU, one stopped in evaluate "
+        "can't resume yet (R-05)",
     )
     args = parser.parse_args(argv)
     if args.resume is not None:
         if args.task is not None or args.sweep is not None:
             parser.error("--resume takes no task or sweep: the trial recorded them")
+    elif args.task is None:
+        parser.error("give a task, or a trial to --resume")
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.resume is not None:
         resume_trial(args.resume, make_data())
         return
-    if args.task is None:
-        parser.error("give a task, or a trial to --resume")
 
-    config = load_config(Path(__file__).parent / f"{args.task}.yml")
+    config = load_config(HERE / f"{args.task}.yml")
     rows = None
     if args.sweep is not None:
         sweep = SWEEPS[args.sweep]

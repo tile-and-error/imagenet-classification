@@ -11,8 +11,8 @@
 # vary teacher.name rather than adding an entry per teacher.
 schema_version: 1
 name: classification # a sweep's runs go to runs/classification_<sweep>/
-# One seed only ranks settings. To confirm the best, run it as a new sweep with all of
-# [0, 1, 2]: the report averages seeds within a sweep, never with the one that chose it
+# One seed only ranks settings. To confirm the best, run it as a new sweep with seeds
+# [1, 2, 3]: seed 0 would repeat the trial that was picked for its high score
 seeds: [0]
 
 models:

@@ -1,10 +1,11 @@
 """The pipeline's sweeps, built on a tiny fake dataset with small networks in place of
 the real ones, and one trial run, interrupted and resumed. Nothing is downloaded. The
-cluster scripts run with stand-ins for ssh, sbatch and python."""
+cluster scripts run with stand-ins for ssh, sbatch and the job's python."""
 
 import json
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from copy import copy
 from dataclasses import replace
@@ -391,9 +392,30 @@ def test_command_needs_either_a_task_or_a_trial(argv: list[str]) -> None:
 SCRIPTS = Path(pipeline.__file__).parent
 
 
-@pytest.mark.parametrize("name", ["submit.sh", "pipeline.sbatch"])
-def test_cluster_scripts_parse(name: str) -> None:
-    subprocess.run(["bash", "-n", SCRIPTS / name], check=True)
+def submit(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Runs submit.sh with a "cluster" under `home`. ssh, sbatch and the job's python
+    write what they were given to host, options and command there."""
+    repo, fakes = home / "imagenet-classification", home / "bin"
+    (repo / ".venv/bin").mkdir(parents=True)
+    (repo / ".venv/bin/activate").touch()
+    (repo / "experiments").symlink_to(SCRIPTS.parent)
+    fakes.mkdir()
+    for name, body in {
+        "uv": f'shift 2; exec "{sys.executable}" "$@"',  # uv run python ...
+        "ssh": 'echo "$@" > ~/host; exec bash -s',  # the "remote" shell, here
+        # Options go to a file; the script is run with its arguments, as a job would
+        "sbatch": """while [[ $1 == --* ]]; do echo "$1" >> ~/options; shift; done
+            exec bash "$@" 2> /dev/null""",
+        "python": "[[ $1 == -c ]] || printf '%s\\n' \"$@\" > ~/command",
+    }.items():
+        (fakes / name).write_text(f"#!/bin/bash\n{body}\n")
+        (fakes / name).chmod(0o755)
+    return subprocess.run(
+        ["bash", SCRIPTS / "submit.sh", *args],
+        env={"HOME": str(home), "PATH": f"{fakes}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
 
 
 @pytest.mark.parametrize(
@@ -408,40 +430,60 @@ def test_cluster_scripts_parse(name: str) -> None:
             ["--resume", "a_b/2026-01-01_00-00-00/t000_s0"],
             "pipeline-resume-a_b-2026-01-01_00-00-00-t000_s0",
         ),
-        (["a b; $(c)", "--sweep", "it's"], "pipeline-a-b-c-sweep-it-s"),
+        (["--resume", "it's; $(a) b/t0"], "pipeline-resume-it-s-a-b-t0"),
     ],
 )
 def test_submit_queues_run_py_with_its_arguments(
     tmp_path: Path, args: list[str], job: str
 ) -> None:
-    repo, fakes = tmp_path / "imagenet-classification", tmp_path / "bin"
-    (repo / ".venv/bin").mkdir(parents=True)
-    (repo / ".venv/bin/activate").touch()
-    (repo / "experiments").symlink_to(SCRIPTS.parent)
-    fakes.mkdir()
-    for name, body in {
-        "ssh": 'echo "$@" > ~/host; exec bash -s',  # the "remote" shell, here
-        # Options go to a file; the script is run with its arguments, as a job would
-        "sbatch": """while [[ $1 == --* ]]; do echo "$1" >> ~/options; shift; done
-            exec bash "$@" 2> /dev/null""",
-        "python": "[[ $1 == -c ]] || printf '%s\\n' \"$@\" > ~/command",
-    }.items():
-        (fakes / name).write_text(f"#!/bin/bash\n{body}\n")
-        (fakes / name).chmod(0o755)
+    runs = tmp_path / "imagenet-classification-runs"
+    if args[0] == "--resume":
+        (runs / args[1]).mkdir(parents=True)
+        (runs / args[1] / "experiment.json").touch()
 
-    subprocess.run(
-        ["bash", SCRIPTS / "submit.sh", *args],
-        env={"HOME": str(tmp_path), "PATH": f"{fakes}:/usr/bin:/bin"},
-        check=True,
-    )
+    result = submit(tmp_path, args)
 
-    logs = tmp_path / "imagenet-classification-runs/logs"
+    assert result.returncode == 0, result.stderr
     assert (tmp_path / "host").read_text() == "kudu bash -ls\n"
-    assert logs.is_dir()
+    assert (runs / "logs").is_dir()
     assert (tmp_path / "options").read_text().splitlines() == [
         f"--job-name={job}",
-        f"--output={logs}/%x_%j.out",
-        f"--error={logs}/%x_%j.err",
+        f"--output={runs}/logs/%x_%j.out",
+        f"--error={runs}/logs/%x_%j.err",
     ]
     command = ["-u", "-m", "experiments.pipeline.run", *args]
     assert (tmp_path / "command").read_text().splitlines() == command
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ([], "give a task"),
+        (["clasification", "--sweep", "smoke"], "invalid choice: 'clasification'"),
+        (["smoke/classification.yml"], "invalid choice"),
+        (["classification", "--sweep", "e1"], "invalid choice: 'e1'"),
+        (["classification", "--sweep"], "expected one argument"),
+        (["classification", "e2", "--sweep", "smoke"], "unrecognized arguments: e2"),
+    ],
+)
+def test_submit_stops_at_bad_arguments(
+    tmp_path: Path, args: list[str], message: str
+) -> None:
+    result = submit(tmp_path, args)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert not (tmp_path / "host").exists()  # never reached the cluster
+
+
+def test_submit_help_queues_nothing(tmp_path: Path) -> None:
+    result = submit(tmp_path, ["-h"])
+    assert result.returncode == 0
+    assert "--resume" in result.stdout
+    assert not (tmp_path / "host").exists()
+
+
+def test_submit_does_not_queue_a_missing_trial(tmp_path: Path) -> None:
+    result = submit(tmp_path, ["--resume", "a/b/t000_s0"])
+    assert result.returncode != 0
+    assert "no trial to resume" in result.stderr
+    assert not (tmp_path / "options").exists()
