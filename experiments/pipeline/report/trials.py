@@ -1,6 +1,7 @@
 """Reads run folders into one table. Its columns are
 
-    run, path, name, seed, epochs, smoke, device, finished
+    run, path, name, seed, epochs, smoke, finished
+    device, dtypes      what the costs were measured on, and the weights' dtypes
     missing_parent      the run it was resumed from, if that folder is not there
     config              the settings as text: equal for trials that differ only by seed
     student             likewise, but only settings that may change the deployed model
@@ -25,6 +26,7 @@ type Json = Setting | None | list[Json] | dict[str, Json]
 
 # Benchmark metrics that are counted, not timed: the same on every device and repeat
 EXACT_COSTS = ("params_m", "size_mb", "gflops")
+MEASURED_ON = "benchmark/measured_on"  # a message, e.g. "cuda:0, float32, qint8"
 
 
 def load_trials(root: Path) -> pd.DataFrame:
@@ -59,34 +61,62 @@ def same_student(trials: pd.DataFrame) -> list[str]:
     """The columns on which trials of the same student agree."""
     # The costs catch what settings do not record, e.g. another image size
     exact = [f"benchmark/{metric}" for metric in EXACT_COSTS]
-    return ["device", "student", *[column for column in exact if column in trials]]
+    known = [column for column in exact if column in trials]
+    return ["device", "dtypes", "student", *known]
 
 
 def history(run_dir: Path) -> pd.DataFrame:
     """Every scalar a trial logged, in order, as columns name, step and value. The
     step is NaN for a stage after training. Includes the runs it was resumed from."""
+    return _scalars(_events(run_dir))
+
+
+def _scalars(events: pd.DataFrame) -> pd.DataFrame:
+    scalars = events.loc[events["kind"] == "scalar", ["name", "step", "value"]]
+    return scalars.astype({"value": float}).reset_index(drop=True)
+
+
+def _events(run_dir: Path) -> pd.DataFrame:
+    """Every event of a trial and the runs it was resumed from, in order, with the
+    folder each came from as `path`."""
     lines = (run_dir / "events.jsonl").read_text().splitlines(keepends=True)
     # A killed run may end part-way through a line
     events = [json.loads(line) for line in lines if line.endswith("\n")]
-    scalars = pd.DataFrame(
-        [(e["name"], e["step"], e["value"]) for e in events if e["kind"] == "scalar"],
-        columns=["name", "step", "value"],
-    ).astype({"step": float, "value": float})
+    table = pd.DataFrame(
+        [(e["kind"], e["name"], e["step"], e["value"], run_dir) for e in events],
+        columns=["kind", "name", "step", "value", "path"],
+    ).astype({"step": float, "value": object})
 
     parents = _ancestors(run_dir)
     if len(parents) == 0 or not _has_run(parents[0]):
-        return scalars
-    earlier = history(parents[0])
+        return table
+    earlier = _events(parents[0])
     starts = [e["step"] for e in events if e["name"] == "trainer/settings"]
     if len(starts) > 0:  # training carried on from here: later steps were run again
         earlier = earlier.drop(earlier.index[earlier["step"] > starts[0]])
-    return pd.concat([earlier, scalars], ignore_index=True)
+    return pd.concat([earlier, table], ignore_index=True)
+
+
+def _measured_on(events: pd.DataFrame) -> dict[str, str | None]:
+    """The device and dtypes of the trial's last benchmark."""
+    recorded = events[events["name"] == MEASURED_ON]
+    if len(recorded) == 0:
+        has_costs = any(events["name"].str.startswith("benchmark/"))
+        return {"device": "unknown device" if has_costs else None, "dtypes": None}
+    last = recorded.iloc[-1]
+    device, _, dtypes = last["value"].partition(", ")
+    # Of the run that measured it: a resumed trial may have changed machine
+    manifest = json.loads((last["path"] / "manifest.json").read_text())
+    gpu, platform = (manifest["environment"][k] for k in ("cuda_device", "platform"))
+    # The manifest names only the first GPU
+    named = gpu if device == "cuda:0" else f"{device} ({platform})"
+    return {"device": named, "dtypes": dtypes}
 
 
 def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
     run_dir = root / run
-    environment = json.loads((run_dir / "manifest.json").read_text())["environment"]
-    scalars = history(run_dir)
+    events = _events(run_dir)
+    scalars = _scalars(events)
     missing = [p.as_posix() for p in _ancestors(run_dir) if not _has_run(p)]
     row: dict[str, Setting | Path | None] = {
         "run": run,
@@ -95,7 +125,7 @@ def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
         "seed": None,
         "epochs": None,
         "missing_parent": missing[0] if len(missing) > 0 else None,
-        "device": environment["cuda_device"] or environment["platform"],
+        **_measured_on(events),
         "finished": json.loads((run_dir / "status.json").read_text())["updated_utc"],
         "config": run,  # unknown for older runs, so they are never averaged
         "student": run,
