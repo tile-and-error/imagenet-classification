@@ -73,6 +73,7 @@ epoch 3, step 60: top1 = 0.887
     </ul></div></li>
     <li><div class="box validation"><div class="box-title">Final validation <span>unless the last step was just validated</span></div>
     <ul><li class="hook"><code>on_validation_end(metrics)</code></li></ul></div></li>
+    <li class="hook"><code>on_checkpoint</code> <span class="note">after each validation above, once every callback's <code>on_validation_end</code> has run; after each epoch without a <code>val_loader</code>; not once training is about to stop</span></li>
     <li class="hook"><code>on_fit_end(result)</code> <span class="note">also on Ctrl-C or a crash, before re-raising</span></li>
   </ul></div>
 </div>
@@ -89,12 +90,13 @@ epoch 3, step 60: top1 = 0.887
   <tr><td><code>on_after_backward</code></td><td>gradients exist, before the optimizer step</td><td>inspecting gradients</td></tr>
   <tr><td><code>on_after_optimizer_step</code></td><td>the weights have just changed</td><td>an EMA teacher (self-distillation)</td></tr>
   <tr><td><code>on_validation_end</code></td><td>after each validation, with its metrics</td><td>early stopping, saving the best model</td></tr>
+  <tr><td><code>on_checkpoint</code></td><td>every callback has updated its state, and training goes on</td><td>saving <code>last.pt</code>, to resume a killed job from</td></tr>
 </table>
 
 <h3>Ready-made callbacks, in <code>lwfm.training.callbacks</code></h3>
 <table>
   <tr><td><code class="l">EarlyStopping(monitored_metric, goal, max_validations_without_improvement)</code></td><td>stops when a metric stops improving</td></tr>
-  <tr><td><code class="l">ModelCheckpoint(run_dir, node, monitored_metric)</code></td><td>saves the best and final weights, and the full state (slide 17)</td></tr>
+  <tr><td><code class="l">ModelCheckpoint(run_dir, node, monitored_metric)</code></td><td>saves the best and final weights, and the full state during training (slide 17)</td></tr>
   <tr><td><code class="l">LossWeightSchedule(binding_name, weight_at_step)</code></td><td>changes a loss weight every step (slide 16)</td></tr>
   <tr><td><code class="l">RestoreBestWeights(node, monitored_metric)</code></td><td>keeps a node's weights from its best validation in memory, and loads them back when fit ends</td></tr>
   <tr><td><code class="l">EMAUpdate(student_name, teacher_name, momentum)</code></td><td>moves a teacher's weights towards the student's, after every optimizer step</td></tr>

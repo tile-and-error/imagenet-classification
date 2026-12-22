@@ -107,7 +107,7 @@ def test_counts_epochs_validates_each_epoch_and_logs(sink: ListSink) -> None:
 def test_hooks_fire_in_order() -> None:
     _, graph, loss, optimizer = setup()
     recorder = HookRecorder()
-    Trainer(device="cpu", max_epochs=1).fit(
+    Trainer(device="cpu", max_epochs=2).fit(
         graph,
         batches(2),
         loss,
@@ -129,6 +129,12 @@ def test_hooks_fire_in_order() -> None:
         *step,
         "on_epoch_end",
         "on_validation_end",  # after on_epoch_end
+        "on_checkpoint",
+        "on_epoch_start",
+        *step,
+        *step,
+        "on_epoch_end",
+        "on_validation_end",  # no on_checkpoint: on_fit_end follows at once
         "on_fit_end",
     ]
 

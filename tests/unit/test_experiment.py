@@ -24,11 +24,21 @@ def config(**sections: YamlValue) -> ExperimentConfig:
     return ExperimentConfig.model_validate(yaml.safe_load(EXPERIMENT_YAML) | sections)
 
 
+class FailingLoss(nn.Module):
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self.error = error
+
+    def forward(self, logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        raise self.error
+
+
 class Factories:
     """The tiny experiment's factories; `calls` records each call's params."""
 
     def __init__(self, output_root: Path) -> None:
         self.output_root = output_root
+        self.error: BaseException | None = None  # raised by the losses, if set
         self.calls: list[tuple[str, dict[str, float]]] = []
 
     def student(self, *, hidden: int) -> nn.Module:
@@ -39,7 +49,7 @@ class Factories:
 
     def loss(self, name: str) -> nn.Module:
         self.calls.append((name, {}))
-        return nn.CrossEntropyLoss()
+        return FailingLoss(self.error) if self.error else nn.CrossEntropyLoss()
 
     def sgd(self, parameters: Iterable[nn.Parameter], *, lr: float) -> torch.optim.SGD:
         self.calls.append(("optimizer", {"lr": lr}))
@@ -152,6 +162,35 @@ def test_run_completes_and_closes_every_trial(factories: Factories) -> None:
         assert status(run) == "completed"
         assert (run / "summary.json").exists()  # written when the trial closes
         assert (run / "checkpoints/fit/student/last_weights.pt").exists()
+
+
+def test_a_failed_trial_records_its_traceback(factories: Factories) -> None:
+    factories.error = RuntimeError("loss is nan")
+
+    with pytest.raises(RuntimeError, match="loss is nan"):
+        factories.build(config()).run()
+
+    [run] = factories.output_root.glob("tiny/*/*")
+    record = json.loads((run / "status.json").read_text())
+    assert record["status"] == "failed"
+    assert "in forward" in record["traceback"]  # where it was raised, not only what
+    assert "RuntimeError: loss is nan" in record["traceback"]
+    assert (run / "summary.json").exists()
+
+
+def test_ctrl_c_is_recorded_as_interrupted_and_stops_the_sweep(
+    factories: Factories,
+) -> None:
+    factories.error = KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        factories.build(config(), HyperParameters({"student.hidden": [2, 8]})).run()
+
+    [run] = factories.output_root.glob("tiny/*/*")  # the second trial never started
+    record = json.loads((run / "status.json").read_text())
+    assert record["status"] == "interrupted"
+    assert "traceback" not in record
+    assert (run / "checkpoints/fit/student/last.pt").exists()
 
 
 def test_each_fit_stage_gets_a_fresh_optimizer(factories: Factories) -> None:

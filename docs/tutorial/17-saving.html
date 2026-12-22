@@ -37,7 +37,9 @@ with OutputRouter(LocalFileSink(run_dir)) as sink:         # lwfm: fit inside, s
 <pre class="output">['checkpoints', 'checkpoints/best.pt', 'checkpoints/last.pt', 'checkpoints/last_weights.pt',
  'events.jsonl', 'manifest.json', 'status.json', 'summary.json']
 checkpoint/best -> checkpoints/best.pt at step 20       # the artifact events in events.jsonl
-checkpoint/last -> checkpoints/last.pt at step 60
+checkpoint/last -> checkpoints/last.pt at step 20       # after each validation ...
+checkpoint/last -> checkpoints/last.pt at step 40
+checkpoint/last -> checkpoints/last.pt at step 60       # ... and when training ends
 checkpoint/last_weights -> checkpoints/last_weights.pt at step 60</pre>
 <pre class="mermaid">sequenceDiagram
     participant T as Trainer (lwfm)
@@ -52,7 +54,7 @@ checkpoint/last_weights -> checkpoints/last_weights.pt at step 60</pre>
   <tr><th>File</th><th>Holds</th><th>Written</th></tr>
   <tr><td><code>checkpoints/best.pt</code></td><td>the student's weights only (<code>deployable_model("student").state_dict()</code>)</td><td>whenever <code>monitored_metric</code> improves; only if one is given</td></tr>
   <tr><td><code>checkpoints/last_weights.pt</code></td><td>the student's final weights only, in the same form as <code>best.pt</code></td><td>when training ends, including after Ctrl-C</td></tr>
-  <tr><td><code>checkpoints/last.pt</code></td><td>the full training state: graph, optimizer, scheduler, counters, random generators (for <a href="20-resuming.html">resuming</a>)</td><td>when training ends, including after Ctrl-C</td></tr>
+  <tr><td><code>checkpoints/last.pt</code></td><td>the full training state: graph, optimizer, scheduler, counters, random generators (for <a href="20-resuming.html">resuming</a>)</td><td>after each validation (each epoch, without a <code>val_loader</code>), and when training ends, including after Ctrl-C</td></tr>
 </table>
 
 <h3>Loading the model back</h3>
@@ -61,7 +63,7 @@ weights = torch.load(run_dir / &quot;checkpoints/best.pt&quot;, weights_only=Tru
 restored.module.load_state_dict(weights)                   # torch: from here on, a plain nn.Module
 Evaluator().evaluate(ExecutionGraph([restored]), val_loader, metrics, device=torch.device(&quot;cpu&quot;))</code></pre>
 <pre class="output">EvaluationResult(metric_values={'top1': 0.8999999761581421}, curves={})   # the best validation score, as saved</pre>
-<div class="parts"><div class="part t"><h4>From PyTorch</h4><ul><li><code class="t">state_dict()</code> / <code class="t">torch.save</code> — the weights as a dict of tensors, in a file.</li><li><code class="t">torch.load(..., weights_only=True)</code> — loads tensors only, never code, so a checkpoint can't run anything.</li></ul></div><div class="part l"><h4>From lwfm (ours)</h4><ul><li><code class="l">ModelCheckpoint(run_dir, node, monitored_metric=None, goal="max")</code> — the run directory, which node to save, and which metric decides "best". <code>save_last=False</code> skips the two end-of-run files.</li><li><strong>Paths are relative</strong> to the run directory, so a run folder can be moved without breaking its records.</li><li><code class="l">save_artifact(run_dir, relative_path, write, sink, name=...)</code> — the same two steps for any file, e.g. a plot. Writes are atomic: a killed job leaves the previous file intact.</li></ul></div></div>
+<div class="parts"><div class="part t"><h4>From PyTorch</h4><ul><li><code class="t">state_dict()</code> / <code class="t">torch.save</code> — the weights as a dict of tensors, in a file.</li><li><code class="t">torch.load(..., weights_only=True)</code> — loads tensors only, never code, so a checkpoint can't run anything.</li></ul></div><div class="part l"><h4>From lwfm (ours)</h4><ul><li><code class="l">ModelCheckpoint(run_dir, node, monitored_metric=None, goal="max")</code> — the run directory, which node to save, and which metric decides "best". <code>save_last=False</code> skips <code>last.pt</code> and <code>last_weights.pt</code>.</li><li><strong>Paths are relative</strong> to the run directory, so a run folder can be moved without breaking its records.</li><li><code class="l">save_artifact(run_dir, relative_path, write, sink, name=...)</code> — the same two steps for any file, e.g. a plot. Writes are atomic: a killed job leaves the previous file intact.</li></ul></div></div>
 <div class="why"><strong>Why?</strong> A file plus an event keeps the record small and readable, and lets each sink decide what an artifact means: the console prints it, and a future MLflow sink could upload it. Only the student is saved as "best": that is the model we ship and benchmark. To compare runs at a fixed schedule, leave <code>monitored_metric</code> unset and use <code>last_weights.pt</code>, so every run stops at the same point.</div>
 
 </main>

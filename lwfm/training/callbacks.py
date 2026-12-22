@@ -28,6 +28,7 @@ HOOKS = (
     "on_step_end",
     "on_epoch_end",
     "on_validation_end",
+    "on_checkpoint",
     "on_fit_end",
 )
 
@@ -69,6 +70,9 @@ class Callback:
     |   | FINAL VALIDATION   unless the last step was just validated                 | |
     |   |   - on_validation_end(metrics)                                             | |
     |   +----------------------------------------------------------------------------+ |
+    |   - on_checkpoint           (after each validation above and every callback's    |
+    |                              on_validation_end; after each epoch without a       |
+    |                              val_loader; not once training is about to stop)     |
     |   - on_fit_end(result)      (also on Ctrl-C or a crash, before re-raising)       |
     +----------------------------------------------------------------------------------+
     """
@@ -83,6 +87,7 @@ class Callback:
     def on_validation_end(
         self, state: "TrainingState", metrics: dict[str, float]
     ) -> None: ...
+    def on_checkpoint(self, state: "TrainingState") -> None: ...
     def on_fit_end(self, state: "TrainingState", result: "TrainingResult") -> None: ...
 
     # What the callback has learned during a fit (e.g. a best value), saved in
@@ -208,9 +213,10 @@ class EarlyStopping(Callback):
 
 class ModelCheckpoint(Callback):
     """Saves one node's weights as `best.pt` whenever `monitored_metric` improves
-    (only if one is given). When fit ends, including after Ctrl-C or a crash (check
-    `result.stop_reason` to tell), saves the full training state as `last.pt` and
-    the node's final weights as `last_weights.pt`.
+    (only if one is given). Saves the full training state as `last.pt` after each
+    validation (each epoch, without a val_loader), so a killed job can be resumed.
+    When fit ends, including after Ctrl-C or a crash (check `result.stop_reason` to
+    tell), saves `last.pt` again and the node's final weights as `last_weights.pt`.
 
     `best.pt` and `last_weights.pt` hold `deployable_model(node).state_dict()`
     alone: no teachers or training-only nodes, so they load into a fresh module and
@@ -268,9 +274,15 @@ class ModelCheckpoint(Callback):
                 state, self._node_weights(state), self.best_path, "checkpoint/best"
             )
 
-    def on_fit_end(self, state: "TrainingState", result: "TrainingResult") -> None:
+    # Not on_validation_end: last.pt holds every callback's state, and those listed
+    # after this one would not have updated theirs yet
+    def on_checkpoint(self, state: "TrainingState") -> None:
         if self.save_last:
             self._save(state, state.state_dict(), self.last_path, "checkpoint/last")
+
+    def on_fit_end(self, state: "TrainingState", result: "TrainingResult") -> None:
+        if self.save_last:
+            self.on_checkpoint(state)
             self._save(
                 state,
                 self._node_weights(state),
