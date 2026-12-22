@@ -11,7 +11,7 @@ from torch import nn
 from torchmetrics.classification import MulticlassAccuracy
 
 from experiments.datamodule.fakeclassification import FakeClassificationDataModule
-from lwfm.core.config import ExperimentConfig
+from lwfm.core.config import ExperimentConfig, default_recipe
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Experiment
 from lwfm.orchestration.hyperparameters import HyperParameters
@@ -20,10 +20,10 @@ from lwfm.util.hyperparameters import grid
 from conftest import EXPERIMENT_YAML, K, YamlValue
 
 # The default recipe, without its slow search for the best batch size
+*_BEFORE_BENCHMARK, _BENCHMARK = [step.model_dump() for step in default_recipe()]
 QUICK_RECIPE: YamlValue = [
-    {"fit": {"val_split": "val"}},
-    {"evaluate": {"weights": "fit.best", "split": "val"}},
-    {"benchmark": {"weights": "fit.best", "batch_sizes": []}},
+    *_BEFORE_BENCHMARK,
+    {"benchmark": _BENCHMARK["benchmark"] | {"batch_sizes": []}},
 ]
 
 

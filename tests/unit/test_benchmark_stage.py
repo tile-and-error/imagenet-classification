@@ -160,6 +160,33 @@ def test_an_unsuitable_node_is_refused_before_training(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_trial_stopped_by_a_wrong_name_resumes_once_it_is_corrected(
+    tmp_path: Path,
+) -> None:
+    options: dict[str, YamlValue] = {"weight_bits": {"wrong.weight": 4}}
+    trial = build(tmp_path / "stopped", QUICK | options)
+    with trial, pytest.raises(ValueError, match="wrong.weight"):
+        trial.run()
+    record = trial.context.output_dir / "experiment.json"
+    record.write_text(record.read_text().replace("wrong.weight", "1.weight"))
+
+    with ExperimentBuilder.resume(
+        trial.context.output_dir,
+        data_module=FakeClassificationDataModule(0, K, 8, 4, (2, 2), 4),
+        model_factories={"student": student},
+        loss_factories={"ce": nn.CrossEntropyLoss},
+        metric_factories={"top1": partial(MulticlassAccuracy, K)},
+        optimizer_factory=torch.optim.SGD,
+        sinks=["local"],
+        output_root=tmp_path / "resumed",
+    ) as resumed:
+        [result] = resumed.run()  # the benchmark alone
+
+    size_mb = (4 * PARAMS["student"] - 12 * 4 * 3.5) / 1e6
+    assert result.measurements["benchmark/size_mb"] == pytest.approx(size_mb)
+    assert resumed.context.completed_stages == ["fit", "benchmark"]
+
+
 def test_the_model_is_left_as_it_was(tmp_path: Path) -> None:
     with build(tmp_path, QUICK) as trial:
         FitStage("fit").execute(trial.context)

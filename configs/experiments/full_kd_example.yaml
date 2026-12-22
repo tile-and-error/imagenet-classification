@@ -201,11 +201,13 @@ recipe:
       node: student_ema
       # Optional: the batch sizes tried for throughput, ascending; default the powers
       # of 2 up to 1024. Trying them all can take minutes on a CPU: a short list such
-      # as [1, 8] is quicker, and [] leaves throughput out.
+      # as [1, 8] is quicker, and [] leaves out throughput and peak_mem_mb_best.
       batch_sizes: [1, 8, 64, 256]
       # Optional: bits per value of weights stored wider than they would be deployed,
       # e.g. fake-quantised ones, by their name in the node's state_dict. Only size_mb
-      # uses it. A name the model lacks raises when this stage runs, after training.
+      # uses it. A name the model lacks raises when this stage runs, after training:
+      # correct it in the trial's experiment.json, then ExperimentBuilder.resume runs
+      # this stage alone.
       # For a pruned model, call prune.remove first, which also changes the name back
       # from <layer>.weight_orig to <layer>.weight. size_mb never reflects sparsity.
       # weight_bits: {fc.weight: 4}

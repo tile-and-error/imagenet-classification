@@ -33,6 +33,7 @@ type Scores = Mapping[str, float]
 
 FIT: YamlValue = {"fit": {"val_split": "val"}}
 FINETUNE: YamlValue = {"fit": {"name": "finetune", "val_split": "val"}}
+BENCHMARK: YamlValue = {"benchmark": {"weights": "fit.best", "batch_sizes": []}}
 
 
 def evaluate(weights: str, **options: YamlValue) -> YamlValue:
@@ -210,9 +211,25 @@ def test_a_later_fit_starts_from_the_last_weights_whatever_was_scored(
     assert_same_weights(*graphs)
 
 
+@pytest.mark.parametrize("stage", [evaluate("fit.best"), BENCHMARK])
+def test_a_later_fit_is_the_same_without_the_stage_before_it(
+    tmp_path: Path, stage: YamlValue
+) -> None:
+    graphs = []
+    for name, recipe in {
+        "with": (FIT, stage, FINETUNE),
+        "without": (FIT, FINETUNE),
+    }.items():
+        trial = start(tmp_path / name, config(*recipe))
+        with trial:
+            trial.run()
+        graphs.append(trial.context.execution_graph)
+
+    assert_same_weights(*graphs)
+
+
 def test_the_named_weights_are_benchmarked(tmp_path: Path) -> None:
-    benchmark: YamlValue = {"benchmark": {"weights": "fit.best", "batch_sizes": []}}
-    trial = start(tmp_path, config(FIT, benchmark))
+    trial = start(tmp_path, config(FIT, BENCHMARK))
     model = trial.context.execution_graph.deployable_model("student")
     benchmarked: list[torch.Tensor] = []
 

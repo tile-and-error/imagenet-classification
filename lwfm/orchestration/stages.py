@@ -210,7 +210,9 @@ class EvaluateStage(Stage):
 
     def execute(self, ctx: RunContext) -> StageResult:
         ctx.data_module.setup("test" if self.split == "test" else "val")
-        with loaded_weights(ctx, self.weights):
+        # Starting a loader draws a seed: forked, so a later fit is the same without
+        # this stage
+        with loaded_weights(ctx, self.weights), torch.random.fork_rng([]):
             result = ctx.evaluator.evaluate(
                 ctx.execution_graph,
                 split_loader(ctx.data_module, self.split),
@@ -243,7 +245,7 @@ class BenchmarkStage(Stage):
         node: str,
         weights: str,  # <fit>.best or <fit>.last
         *,
-        batch_sizes: Sequence[int] | None = None,  # None: inference_cost's default
+        batch_sizes: Sequence[int] | None = None,  # None: powers of 2 up to 1024
         weight_bits: Mapping[str, int] | None = None,
     ) -> None:
         super().__init__(name)
@@ -256,7 +258,8 @@ class BenchmarkStage(Stage):
     def execute(self, ctx: RunContext) -> StageResult:
         node = cast(ModelNode, ctx.execution_graph.nodes[self.node])
         ctx.data_module.setup("val")
-        batch = next(iter(split_loader(ctx.data_module, "val")))
+        with torch.random.fork_rng([]):  # as in EvaluateStage
+            batch = next(iter(split_loader(ctx.data_module, "val")))
         [inputs] = resolve_all(node.inputs, batch, {})
         image = inputs[:1].to(ctx.trainer.device)
         measured_on = f"{image.device}, {', '.join(weight_dtypes(node.module))}"
