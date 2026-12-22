@@ -5,7 +5,7 @@ moves each one into `TASKS.md` or strikes it with a reason.
 
 | ID | From task | Where | Finding | Outcome |
 |---|---|---|---|---|
-| R-01 | T-06 | `report/trials.py` | `name` is in the grouping key and T-05 names runs `classification_<sweep>`, so a confirmation run will not group with its sweep | decide in T-14 |
+| R-01 | T-06 | `report/trials.py` | `name` is in the grouping key and T-05 names runs `classification_<sweep>`, so a confirmation run will not group with its sweep | no change proposed in T-14: a confirmation has its own seeds and budget, so it should stay separate from its sweep |
 | R-02 | T-06 | `trials.py:66`, `outputs.py:76` | with two fit stages, steps restart and curves mix | T-26 |
 | R-03 | T-05 | `smoke/classification.yml` | full copy to change four values; do not add more full copies | T-08 |
 | R-04 | T-05 | `experiments/kd/` | decide when it is deleted; the equivalence test goes with it | open |
@@ -19,3 +19,5 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-12 | T-06 | `report/__main__.py:111,118` | experiments `a/b` and `a_b` write the same CSV, and `#`, `?` or `%` in a name breaks its link | T-10 |
 | R-13 | T-06 | `report/__main__.py:59` | CSVs from an earlier report stay in the folder; delete old outputs first | T-10 |
 | R-14 | T-23 | `inference_cost` batch-size search | can take minutes on a CPU; CPU smoke configs should set F-20's `batch_sizes` | T-31 |
+| R-15 | T-25 | `examples/trainer.ipynb`, `student_spare_ema.ipynb` | stored outputs show the old event name and save steps; re-run them | user |
+| R-16 | T-14 | `experiments/utils/paths.py` | a comment should also name `pipeline.sbatch` | T-28 |
