@@ -239,6 +239,11 @@ class ExperimentBuilder:
         if config.scheduler is not None and scheduler_factory is not None:
             scheduler_builder = partial(scheduler_factory, **config.scheduler.params)
 
+        # Before the sinks open: a trial that can't be built must leave no folder
+        # that says it is running
+        loss_composer = LossComposer(losses)
+        recipe = Recipe([_build_stage(step, config) for step in config.recipe])
+
         context = RunContext(
             experiment_name=config.name,
             config=config,
@@ -260,7 +265,7 @@ class ExperimentBuilder:
             evaluator=Evaluator(),
             output_router=OutputRouter(*_build_sinks(sinks, output_dir, manifest)),
             data_module=data_module,
-            loss_composer=LossComposer(losses),
+            loss_composer=loss_composer,
             metric_bindings=metrics,
             optimizer_builder=partial(optimizer_factory, **config.optimizer.params),
             scheduler_builder=scheduler_builder,
@@ -270,9 +275,7 @@ class ExperimentBuilder:
             completed_stages=list(completed_stages),
         )
 
-        return Trial(
-            context, Recipe([_build_stage(step, config) for step in config.recipe])
-        )
+        return Trial(context, recipe)
 
 
 def _load_yaml_config(path: Path) -> ExperimentConfig:

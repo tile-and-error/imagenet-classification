@@ -202,6 +202,28 @@ def test_a_failed_trial_records_its_traceback(factories: Factories) -> None:
     assert (run / "summary.json").exists()
 
 
+ZERO_WEIGHT: YamlValue = {
+    "ce": {"inputs": ["student.logits", "targets.class"], "params": {"weight": 0.0}}
+}
+SAME_NAME: YamlValue = [{"fit": {}}, {"fit": {}}]
+
+
+@pytest.mark.parametrize(
+    ("section", "value", "error"),
+    [
+        ("losses", ZERO_WEIGHT, "at least one LossBinding"),
+        ("recipe", SAME_NAME, "Stage names must be unique"),
+    ],
+)
+def test_a_trial_that_cannot_be_built_leaves_no_folder(
+    factories: Factories, section: str, value: YamlValue, error: str
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        factories.build(config(**{section: value})).run()
+
+    assert list(factories.output_root.iterdir()) == []
+
+
 def test_ctrl_c_is_recorded_as_interrupted_and_stops_the_sweep(
     factories: Factories,
 ) -> None:
