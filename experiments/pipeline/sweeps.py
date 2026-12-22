@@ -1,6 +1,8 @@
 """The settings each sweep tries on top of a task's YAML: one trial per row and seed.
 
-A row sets `<entry>.<param>` values that exist in the YAML; the rest stay as written."""
+A row sets `<entry>.<param>` values that exist in the YAML; the rest stay as written.
+Those of a model that no row's losses use have no effect, so a sweep over students can
+always set projector.in_dim and probe.in_features."""
 
 from dataclasses import dataclass
 

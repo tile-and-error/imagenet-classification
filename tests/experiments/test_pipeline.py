@@ -306,6 +306,43 @@ def test_drop_unused_rejects_an_unknown_address() -> None:
         pipeline.drop_unused(config, {"cos.T": [1.0]})
 
 
+STUDENT_ROWS = {
+    "student.name": list(STUDENTS),
+    "projector.in_dim": [EMBED[name] for name in STUDENTS],
+    "probe.in_features": [EMBED[name] for name in STUDENTS],
+}
+
+
+def test_kd_only_sweep_over_students_may_set_unused_models(
+    build: Build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SWEEPS, "students", Sweep(STUDENT_ROWS))
+    seen: list[str] = []
+    for trial in build(
+        lambda: pipeline.main(["classification", "--sweep", "students"])
+    ):
+        config = trial.context.config
+        assert set(config.models) == {"student", "teacher"}
+        name = str(config.models["student"].params["name"])
+        shapes = trial.context.execution_graph.preflight_output_shapes
+        assert shapes is not None
+        assert shapes["student.embed"][-1] == EMBED[name]
+        terms = first_losses(trial)
+        assert set(terms) == {"ce", "kd", "total"}
+        assert all(term.isfinite() for term in terms.values())
+        seen.append(name)
+    assert seen == list(STUDENTS)
+
+
+@pytest.mark.parametrize("address", ["projector.in_dims", "projecter.in_dim"])
+def test_command_rejects_a_mistyped_address_of_an_unused_model(
+    build: Build, monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    monkeypatch.setitem(SWEEPS, "typo", Sweep(STUDENT_ROWS | {address: [512, 192]}))
+    with pytest.raises(ValueError, match=f"no hyperparameter at address {address}"):
+        build(lambda: pipeline.main(["classification", "--sweep", "typo"]))
+
+
 # --- running and resuming a trial -----------------------------------------------
 
 
@@ -373,16 +410,25 @@ def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
 
 
 @pytest.mark.parametrize(
-    "argv",
+    ("argv", "message"),
     [
-        [],
-        ["classification", "--resume", "a/b/t000_s0"],
-        ["--sweep", "smoke", "--resume", "a/b/t000_s0"],
+        ([], "give a task"),
+        (["clasification", "--sweep", "smoke"], "invalid choice: 'clasification'"),
+        (["smoke/classification.yml"], "invalid choice"),
+        (["classification", "--sweep", "e1"], "invalid choice: 'e1'"),
+        (["classification", "--sweep"], "expected one argument"),
+        (["classification", "e2", "--sweep", "smoke"], "unrecognized arguments: e2"),
+        (["classification", "--resume", "a/b/t000_s0"], "takes no task or sweep"),
+        (["--sweep", "smoke", "--resume", "a/b/t000_s0"], "takes no task or sweep"),
     ],
 )
-def test_command_needs_either_a_task_or_a_trial(argv: list[str]) -> None:
-    with pytest.raises(SystemExit):
-        pipeline.main(argv)
+def test_parse_args_rejects_bad_arguments(
+    capsys: pytest.CaptureFixture[str], argv: list[str], message: str
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        pipeline.parse_args(argv)
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 # --- cluster scripts ------------------------------------------------------------
@@ -393,7 +439,10 @@ SCRIPTS = Path(pipeline.__file__).parent
 
 def submit(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
     """Runs submit.sh with a "cluster" under `home`. ssh, sbatch and the job's python
-    write what they were given to host, options and command there."""
+    write what they were given to host, options and command there.
+
+    Each call takes seconds, as the script's argument check imports torch: test the
+    arguments themselves on parse_args."""
     repo, fakes = home / "imagenet-classification", home / "bin"
     (repo / ".venv/bin").mkdir(parents=True)
     (repo / ".venv/bin/activate").touch()
@@ -420,16 +469,14 @@ def submit(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
 @pytest.mark.parametrize(
     ("args", "job"),
     [
-        (["classification"], "pipeline-classification"),
         (
             ["smoke/classification", "--sweep", "smoke"],
             "pipeline-smoke-classification-sweep-smoke",
         ),
         (
-            ["--resume", "a_b/2026-01-01_00-00-00/t000_s0"],
-            "pipeline-resume-a_b-2026-01-01_00-00-00-t000_s0",
+            ["--resume", "it's; $(a) b/2026-01-01_00-00-00/t000_s0"],
+            "pipeline-resume-it-s-a-b-2026-01-01_00-00-00-t000_s0",
         ),
-        (["--resume", "it's; $(a) b/t0"], "pipeline-resume-it-s-a-b-t0"),
     ],
 )
 def test_submit_queues_run_py_with_its_arguments(
@@ -454,23 +501,10 @@ def test_submit_queues_run_py_with_its_arguments(
     assert (tmp_path / "command").read_text().splitlines() == command
 
 
-@pytest.mark.parametrize(
-    ("args", "message"),
-    [
-        ([], "give a task"),
-        (["clasification", "--sweep", "smoke"], "invalid choice: 'clasification'"),
-        (["smoke/classification.yml"], "invalid choice"),
-        (["classification", "--sweep", "e1"], "invalid choice: 'e1'"),
-        (["classification", "--sweep"], "expected one argument"),
-        (["classification", "e2", "--sweep", "smoke"], "unrecognized arguments: e2"),
-    ],
-)
-def test_submit_stops_at_bad_arguments(
-    tmp_path: Path, args: list[str], message: str
-) -> None:
-    result = submit(tmp_path, args)
+def test_submit_stops_at_bad_arguments(tmp_path: Path) -> None:
+    result = submit(tmp_path, ["classification", "--sweep", "e1"])
     assert result.returncode != 0
-    assert message in result.stderr
+    assert "invalid choice: 'e1'" in result.stderr
     assert not (tmp_path / "host").exists()  # never reached the cluster
 
 

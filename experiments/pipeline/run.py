@@ -101,6 +101,20 @@ def drop_unused(
     return ExperimentConfig.model_validate(raw)
 
 
+def drop_unused_columns(
+    rows: HyperparameterTable, config: ExperimentConfig, kept: ExperimentConfig
+) -> HyperparameterTable:
+    """Without the columns that set a model of `config` that `kept` left out: rows that
+    vary the student also set projector.in_dim, whether or not a loss reads it.
+    Call drop_unused first: it raises on a mistyped address, which this could hide."""
+    dropped = config.models.keys() - kept.models.keys()
+    return {
+        address: column
+        for address, column in rows.items()
+        if address.partition(".")[0] not in dropped
+    }
+
+
 def make_data() -> ImageData:
     split = make_split(  # 10 named classes, and 40 more merged into "other"
         "tiny-imagenet",
@@ -145,7 +159,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         sweep = SWEEPS[args.sweep]
         config, rows = for_sweep(config, args.sweep, sweep), sweep.rows
     check_mse_teacher(config, rows)
-    run_config(drop_unused(config, rows), make_data(), rows)
+    kept = drop_unused(config, rows)  # checks every address against the full YAML
+    if rows is not None:
+        rows = drop_unused_columns(rows, config, kept)
+    run_config(kept, make_data(), rows)
 
 
 if __name__ == "__main__":
