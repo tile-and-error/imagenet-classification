@@ -17,6 +17,11 @@ def benchmark(**options: YamlValue) -> dict[str, YamlValue]:
     return {"recipe": [{"fit": {}}, {"benchmark": {"weights": "fit.last"} | options}]}
 
 
+def evaluate(**options: YamlValue) -> dict[str, YamlValue]:
+    step: YamlValue = {"weights": "fit.last", "split": "val"} | options
+    return {"recipe": [{"fit": {}}, {"evaluate": step}]}
+
+
 def test_example_is_valid() -> None:
     config = validate()
 
@@ -62,6 +67,9 @@ def test_example_is_valid() -> None:
             {"search": {"grid": {"optimizer.lr": [0.1]}}},
             "Extra inputs",
         ),  # in Python now
+        (benchmark(weights="fit.best"), "fit.best needs val_split on fit"),
+        (evaluate(metrics=["top1", "top5"]), "evaluate: unknown metrics .'top5'"),
+        (evaluate(metrics=[]), "metrics\n.*at least 1 item"),
         (benchmark(batch_sizes=[4, 0]), "batch_sizes.1\n.*greater than 0"),
         (benchmark(batch_sizes=[8, 1]), "ascending"),
         (benchmark(batch_sizes=[8, 8]), "ascending"),

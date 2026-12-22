@@ -5,6 +5,7 @@ pytest finds the fixtures here by itself. Import the rest by name:
 """
 
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import torch
@@ -12,6 +13,10 @@ from torch import nn
 from torchmetrics import MeanMetric
 from torchmetrics.classification import MulticlassAccuracy
 
+from experiments.datamodule.fakeclassification import (
+    FakeClassificationDataModule,
+    FakeClassificationDataset,
+)
 from lwfm.core.graph import ExecutionGraph, ModelNode
 from lwfm.core.types import Batch
 from lwfm.evaluation.metrics import MetricBinding
@@ -22,11 +27,14 @@ from lwfm.training import TrainingState
 
 K = 3  # classes in the training tests
 CE_READS = ["student.logits", "targets.class"]
+SAMPLES, BATCH_SIZE, IMAGE_SIZE = 16, 4, (2, 2)  # of TinyData: 4 batches per epoch
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 type YamlValue = (
     bool | int | float | str | None | list[YamlValue] | dict[str, YamlValue]
 )
+
+type Crash = Literal["fit", "evaluate"] | None
 
 # A minimal experiment in the spec.md format, parsed by each test that needs it
 EXPERIMENT_YAML = """
@@ -54,6 +62,37 @@ objective:
 training:
   max_steps: 1
 """
+
+
+class KilledAfter(FakeClassificationDataset):
+    """The training samples, but raises once `reads` were read: a killed job."""
+
+    def __init__(self, reads: int):
+        super().__init__(0, SAMPLES, K, IMAGE_SIZE)
+        self.reads_left = reads
+
+    def __getitem__(self, index: int) -> Batch:
+        if self.reads_left == 0:
+            raise RuntimeError("job killed")
+        self.reads_left -= 1
+        return super().__getitem__(index)
+
+
+class TinyData(FakeClassificationDataModule):
+    """16 random 2x2 images per split, in batches of 4. With `crash`, fails like a
+    killed job: "fit" after 6 training batches (mid epoch 2), "evaluate" as soon as
+    that stage starts."""
+
+    def __init__(self, crash: Crash):
+        super().__init__(0, K, SAMPLES, SAMPLES, IMAGE_SIZE, BATCH_SIZE)
+        self.crash = crash
+
+    def setup(self, stage: str) -> None:
+        if self.crash == "evaluate" and stage == "val":  # only evaluate sets up "val"
+            raise RuntimeError("job killed")
+        super().setup(stage)
+        if self.crash == "fit" and stage == "fit":
+            self.train_dataset = KilledAfter(reads=6 * BATCH_SIZE)
 
 
 class ListSink(OutputSink):

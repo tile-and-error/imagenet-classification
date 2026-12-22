@@ -67,7 +67,7 @@ def inference_cost(
     weight, so derive the sparse size from the sparsity.
 
     The search over `batch_sizes` can take minutes for a real model on a CPU. Fewer
-    sizes shorten it, and `()` skips it, leaving out the throughput.
+    sizes shorten it, and `()` skips it, leaving out throughput and peak_mem_mb_best.
 
     The device, dtypes and throughput at each batch size are logged at level INFO."""
     device = example.device
