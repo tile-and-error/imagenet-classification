@@ -174,7 +174,8 @@ recipe:
       name: eval_last
       weights: fit.last
       split: val
-  # Measures one node alone, on one val sample and the run's device, and writes
+  # Measures one node alone, on one val sample and the run's device, and writes the
+  # message benchmark/measured_on (e.g. "cuda:0, float32") and the scalars
   # benchmark/<metric>:
   #   params_m, size_mb                    size at each weight's stored bit width. Call
   #                                        prune.remove first: a float mask doubles
@@ -183,7 +184,7 @@ recipe:
   #   gflops                               one image, 2 per multiply-add
   #   latency_ms_median, latency_ms_p95    batch of 1
   #   throughput_img_s, throughput_batch, throughput_spread
-  #                                        at the fastest batch size up to 1024
+  #                                        at the fastest of batch_sizes
   #   peak_mem_mb_b1, peak_mem_mb_b64, peak_mem_mb_best
   #                                        CUDA only: memory this node adds at batch 1,
   #                                        64 and throughput_batch, without the teachers
@@ -192,6 +193,16 @@ recipe:
       # A deployed node that reads one batch input (inputs.<field>). Needed only when
       # several nodes are deployed; default the deployed one.
       node: student_ema
+      # Optional: the batch sizes tried for throughput, ascending; default the powers
+      # of 2 up to 1024. Trying them all can take minutes on a CPU: a short list such
+      # as [1, 8] is quicker, and [] leaves throughput out.
+      batch_sizes: [1, 8, 64, 256]
+      # Optional: bits per value of weights stored wider than they would be deployed,
+      # e.g. fake-quantised ones, by their name in the node's state_dict. Only size_mb
+      # uses it. A name the model lacks raises when this stage runs, after training.
+      # For a pruned model, call prune.remove first, which also changes the name back
+      # from <layer>.weight_orig to <layer>.weight. size_mb never reflects sparsity.
+      # weight_bits: {fc.weight: 4}
   # - export: {weights: fit.best, node: student_ema}  # listed as "later" in the spec
 
 # ---------------------------------------------------------------------------

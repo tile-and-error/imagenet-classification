@@ -6,20 +6,21 @@ import pytest
 import torch
 import yaml
 from torch import nn
+from torch.nn.utils import prune
 from torchmetrics.classification import MulticlassAccuracy
 
 from experiments.datamodule.fakeclassification import FakeClassificationDataModule
 from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
-from lwfm.orchestration.stages import BenchmarkStage
+from lwfm.orchestration.stages import BenchmarkStage, FitStage
+from lwfm.results.events import RunEvent
 
 from conftest import EXPERIMENT_YAML, K, YamlValue
 
-COSTS = {
-    *("params_m", "size_mb", "gflops", "latency_ms_median", "latency_ms_p95"),
-    *("throughput_img_s", "throughput_batch", "throughput_spread"),
-}
+COSTS = {"params_m", "size_mb", "gflops", "latency_ms_median", "latency_ms_p95"}
+THROUGHPUT = {"throughput_img_s", "throughput_batch", "throughput_spread"}
+QUICK: dict[str, YamlValue] = {"batch_sizes": []}  # no search for the best batch size
 PARAMS = {"student": 12 * 4 + 4 + 4 * K + K, "small": 12 * K + K}
 
 
@@ -40,12 +41,16 @@ def head() -> nn.Module:
 MODELS = {"student": student, "small": small, "head": head}
 
 
-def build(root: Path, node: str | None = None, **models: dict[str, YamlValue]) -> Trial:
-    """A trial of fit then benchmark, with `models` beside the deployed student."""
+def build(
+    root: Path,
+    options: dict[str, YamlValue],
+    **models: dict[str, YamlValue],
+) -> Trial:
+    """A trial of fit then a benchmark with `options`, with `models` beside the
+    deployed student."""
     raw = yaml.safe_load(EXPERIMENT_YAML)
     raw["models"] |= models
-    benchmark = {"weights": "fit.last"} | ({} if node is None else {"node": node})
-    raw["recipe"] = [{"fit": {}}, {"benchmark": benchmark}]
+    raw["recipe"] = [{"fit": {}}, {"benchmark": {"weights": "fit.last"} | options}]
     return next(
         ExperimentBuilder.build(
             ExperimentConfig.model_validate(raw),
@@ -60,6 +65,11 @@ def build(root: Path, node: str | None = None, **models: dict[str, YamlValue]) -
     )
 
 
+def events_of(trial: Trial) -> list[RunEvent]:
+    lines = (trial.context.output_dir / "events.jsonl").read_text().splitlines()
+    return [RunEvent(**json.loads(line)) for line in lines]
+
+
 def node(reads: str = "inputs.image", *, deploy: bool = True) -> dict[str, YamlValue]:
     # Frozen: no loss trains it
     return {"inputs": [reads], "outputs": ["out"], "deploy": deploy, "frozen": True}
@@ -67,24 +77,60 @@ def node(reads: str = "inputs.image", *, deploy: bool = True) -> dict[str, YamlV
 
 @pytest.mark.parametrize("name", ["student", "small"])
 def test_the_named_node_is_measured(tmp_path: Path, name: str) -> None:
-    with build(tmp_path, name, small=node()) as trial:
+    with build(tmp_path, QUICK | {"node": name}, small=node()) as trial:
         measured = trial.run()[-1].measurements
 
-    output_dir = trial.context.output_dir
-    summary = json.loads((output_dir / "summary.json").read_text())
-    lines = (output_dir / "events.jsonl").read_text().splitlines()
-    events = {event["name"]: event["value"] for event in map(json.loads, lines)}
+    summary = json.loads((trial.context.output_dir / "summary.json").read_text())
+    events = {event.name: event.value for event in events_of(trial)}
     assert measured.keys() == {f"benchmark/{cost}" for cost in COSTS}
     assert measured.items() <= summary.items()
     assert measured.items() <= events.items()
     assert summary["benchmark/params_m"] == pytest.approx(PARAMS[name] / 1e6)
 
 
-def test_the_only_deployed_node_is_the_default(tmp_path: Path) -> None:
-    with build(tmp_path, small=node(deploy=False)) as trial:
+def test_without_options_the_only_deployed_node_is_measured_in_full(
+    tmp_path: Path,
+) -> None:
+    with build(tmp_path, {}, small=node(deploy=False)) as trial:
         measured = trial.run()[-1].measurements
 
+    assert measured.keys() == {f"benchmark/{cost}" for cost in COSTS | THROUGHPUT}
     assert measured["benchmark/params_m"] == pytest.approx(PARAMS["student"] / 1e6)
+    assert measured["benchmark/size_mb"] == pytest.approx(4 * PARAMS["student"] / 1e6)
+
+
+def test_batch_sizes_and_weight_bits_reach_the_measurement(tmp_path: Path) -> None:
+    options: dict[str, YamlValue] = {"batch_sizes": [3], "weight_bits": {"1.weight": 4}}
+    with build(tmp_path, options) as trial:
+        measured = trial.run()[-1].measurements
+
+    assert measured["benchmark/throughput_batch"] == 3
+    # 12 * 4 weights at 4 bits instead of 32
+    size_mb = (4 * PARAMS["student"] - 12 * 4 * 3.5) / 1e6
+    assert measured["benchmark/size_mb"] == pytest.approx(size_mb)
+
+
+def test_the_run_records_what_it_was_measured_on(tmp_path: Path) -> None:
+    with build(tmp_path, QUICK) as trial:
+        trial.run()
+
+    [event] = [e for e in events_of(trial) if e.name == "benchmark/measured_on"]
+    assert (event.kind, event.value) == ("message", "cpu, float32")
+    summary = json.loads((trial.context.output_dir / "summary.json").read_text())
+    assert event.name not in summary  # which holds numbers only
+
+
+def test_a_student_pruned_straight_after_the_fit_is_measured(tmp_path: Path) -> None:
+    with build(tmp_path, QUICK) as trial:
+        FitStage("fit").execute(trial.context)
+        model = trial.context.execution_graph.deployable_model("student")
+        layer = model.get_submodule("1")
+        prune.l1_unstructured(layer, "weight", amount=0.5)
+        stage = BenchmarkStage("pruned", "student", batch_sizes=[])
+        measured = stage.execute(trial.context).measurements
+
+    assert measured["benchmark/params_m"] == pytest.approx(PARAMS["student"] / 1e6)
+    assert prune.is_pruned(layer)
 
 
 @pytest.mark.parametrize(
@@ -103,19 +149,19 @@ def test_an_unsuitable_node_is_refused_before_training(
     message: str,
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        build(tmp_path, name, **models)
+        build(tmp_path, {} if name is None else {"node": name}, **models)
     assert list(tmp_path.iterdir()) == []
 
 
 def test_the_model_is_left_as_it_was(tmp_path: Path) -> None:
-    with build(tmp_path) as trial:
+    with build(tmp_path, QUICK) as trial:
         model = trial.context.execution_graph.deployable_model("student")
         model.train()
         model.get_submodule("2").eval()  # e.g. a layer fine-tuned in eval mode
         modes = [module.training for module in model.modules()]
         weights = {name: value.clone() for name, value in model.state_dict().items()}
 
-        BenchmarkStage("again", "student").execute(trial.context)
+        BenchmarkStage("again", "student", batch_sizes=[]).execute(trial.context)
 
     assert [module.training for module in model.modules()] == modes
     for name, value in model.state_dict().items():

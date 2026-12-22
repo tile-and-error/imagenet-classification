@@ -7,7 +7,7 @@ from torch import Tensor, nn
 from torch.nn.utils import parametrize, prune
 from torchvision.models.vision_transformer import VisionTransformer
 
-from lwfm.evaluation.benchmarks import inference_cost
+from lwfm.evaluation.benchmarks import inference_cost, weight_dtypes
 
 AVAILABLE = {"cuda": torch.cuda.is_available(), "mps": torch.mps.is_available()}
 DEVICES = ["cpu", *(name for name, available in AVAILABLE.items() if available)]
@@ -65,6 +65,12 @@ def test_a_dynamic_int8_model_counts_its_packed_weights() -> None:
     # int8 weights; fp32 biases, norm and scale; int64 zero point
     assert cost["size_mb"] == pytest.approx((8 * 4 + 4 * (4 + 8 + 1) + 8) / 1e6)
     assert cost["gflops"] == pytest.approx(2 * 8 * 4 / 1e9)
+    assert weight_dtypes(int8) == ["float32", "qint8"]
+
+
+def test_weight_dtypes_leave_out_buffers() -> None:
+    model = nn.Sequential(nn.Linear(8, 4), nn.BatchNorm1d(4)).half()
+    assert weight_dtypes(model) == ["float16"]  # not the int64 batch counter
 
 
 class Int8Conv(nn.Module):
@@ -188,7 +194,7 @@ def test_throughput_is_absent_if_no_batch_size_fits() -> None:
 
 
 def test_peak_memory_is_absent_off_cuda() -> None:
-    cost = inference_cost(nn.Linear(8, 4), torch.rand(1, 8), batch_sizes=(1,))
+    cost = inference_cost(nn.Linear(8, 4), torch.rand(1, 8), batch_sizes=())
     assert not any(name.startswith("peak_mem") for name in cost)
 
 
@@ -209,7 +215,7 @@ def test_the_callers_model_is_unchanged() -> None:
     model = nn.Sequential(nn.Linear(8, 4), nn.BatchNorm1d(4), nn.Dropout(0.5))
     model[1].eval()  # e.g. a frozen norm in a model that is training
     before = copy.deepcopy(model.state_dict())
-    inference_cost(model, torch.rand(1, 8), batch_sizes=(1, 2))
+    inference_cost(model, torch.rand(1, 8), batch_sizes=())
     assert [module.training for module in model.modules()] == [True, True, False, True]
     for name, value in model.state_dict().items():
         assert torch.equal(value, before[name])
