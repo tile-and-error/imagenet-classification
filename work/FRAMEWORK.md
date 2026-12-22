@@ -72,11 +72,12 @@ Risk: none, apart from the 2 lint errors becoming visible. The Stop hook in
 Review note (T-07): Left unticked by the user on 2026-12-22. `data*/` also matches `experiments/datamodule/`; `/data*/` alone would be the simpler fix.
 
 ## F-08 Save `last.pt` during training
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-25)
 Problem: `last.pt` is written only in `on_fit_end` (callbacks.py:271), so SIGTERM (Slurm time limit), SIGKILL or a node failure loses the whole fit.
 Change: `ModelCheckpoint` also saves it after each validation, or each epoch if there is none. YAML unchanged.
 Saves: signal handling in every experiment, and lost GPU time.
 Risk: low. Must run after other callbacks. Files are large (192 MB in the smoke run, 102 MB of it the frozen teacher).
+As built: adds a public callback hook, `on_checkpoint`, called after every callback's `on_validation_end`, so that no callback's state is saved stale.
 
 ## F-09 Resume a whole sweep
 Status: proposed (user, 2026-12-22: not yet)
@@ -114,7 +115,7 @@ Saves: a second experiment for each fine-tune.
 Risk: medium. Design with F-04; needs F-10 and F-12.
 
 ## F-14 Record the traceback of a failed trial
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-25)
 Problem: `Trial` calls `router.close()` (experiment.py:47-53), bypassing `OutputRouter.__exit__`, so only `failed` is saved.
 Change: `Trial` uses its router as a context manager.
 Saves: searching cluster logs.
@@ -168,3 +169,17 @@ Problem: from T-08 (S-01). torchvision zero-initialises the ViT head, so `vit_ti
 Change: clamp each norm in `pearson`, e.g. `clamp_min(1e-4)`; the value needs testing. YAML unchanged.
 Saves: a special ViT head initialisation in `experiments/`.
 Risk: low to medium. Changes DIST slightly when predictions are near uniform. Needs a known-value test.
+
+## F-22 Record a trial that fails while it is being built
+Status: proposed
+Problem: from the T-25 review. The sinks open before `LossComposer` and `Recipe` are built (builder.py:245), so if every loss weight is 0, or two stages share a name, the folder says `running` forever with no traceback (both reproduced).
+Change: build the loss composer and the recipe before the sinks. YAML unchanged.
+Saves: mistaking a failed trial for one that is still running.
+Risk: low.
+
+## F-23 Exact resume after a crash with BatchNorm
+Status: proposed
+Problem: from the T-25 review. After a Python exception or Ctrl-C between a forward pass and the optimizer step, `on_fit_end` (callbacks.py:282) replaces an exact `last.pt` with one whose BatchNorm statistics already include the lost batch. Hard kills are unaffected.
+Change: keep the last periodic checkpoint in that case, or qualify "exactly" in the documentation (trainer.py:62).
+Saves: nothing in experiments.
+Risk: low. The effect is slight.
