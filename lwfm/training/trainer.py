@@ -60,7 +60,7 @@ class Trainer:
     every run records what it needs to be reproduced and compared.
 
     `fit(..., resume_from=path)` carries on from a `last.pt` saved by
-    `ModelCheckpoint`, exactly where it stopped, even part-way through an epoch or
+    `ModelCheckpoint`, exactly where it was saved, even part-way through an epoch or
     after a crash: the same weights, optimizer, scheduler, counters, callback state
     and random generators. Limits stay totals, so a run of `max_steps=1000` saved at
     step 400 trains 600 more. Resume with the same settings, data and callbacks.
@@ -197,8 +197,11 @@ class Trainer:
         try:
             while self._stop_reason(state) is None:
                 epoch_completed = self._run_epoch(state, train_loader, validate)
-                if epoch_completed and validate is not None and self.validate_per_epoch:
-                    validate()
+                if epoch_completed:
+                    if validate is None:
+                        self._emit_checkpoint(state)
+                    elif self.validate_per_epoch:
+                        validate()
             # End on a validation result, unless the last step was just validated
             last_step_validated = bool(history) and history[-1][0] == state.global_step
             if validate is not None and not last_step_validated:
@@ -330,6 +333,12 @@ class Trainer:
         state.last_val_metrics = val_metrics
         history.append((state.global_step, val_metrics))
         state.emit("on_validation_end", val_metrics)
+        self._emit_checkpoint(state)
+
+    def _emit_checkpoint(self, state: TrainingState) -> None:
+        # About to stop: on_fit_end saves the same state, so don't write it twice
+        if self._stop_reason(state) is None:
+            state.emit("on_checkpoint")
 
     def _evaluate(
         self,

@@ -292,9 +292,11 @@ def test_checkpoint_in_a_real_run_records_artifacts(tmp_path: Path) -> None:
         )
     events = [json.loads(line) for line in (tmp_path / "events.jsonl").open()]
     artifacts = [(e["name"], e["value"]) for e in events if e["kind"] == "artifact"]
-    # The constant metric improves once (the first validation), then never again
+    # The constant metric improves once (the first validation), then never again.
+    # last.pt is saved after the first epoch and when fit ends, not twice at the end
     assert artifacts == [
         ("checkpoint/best", "checkpoints/best.pt"),
+        ("checkpoint/last", "checkpoints/last.pt"),
         ("checkpoint/last", "checkpoints/last.pt"),
         ("checkpoint/last_weights", "checkpoints/last_weights.pt"),
     ]

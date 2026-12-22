@@ -11,9 +11,9 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | done |
 | T-06 | 0 | Report loader, results table and training curves | one command turns a runs folder into `reports/<name>/`; tested on a small fake runs folder | experiment-developer | | done |
 | T-07 | 0 | Review the run folder's contents and the `lwfm` interfaces that `experiments/utils` uses | ranked findings and any framework proposals handed back | senior-reviewer | | done |
-| T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | review (waiting for a reviewer) |
-| T-09 | 0 | Cost metrics: add throughput and peak GPU memory | every cost metric in PROMPT.md is measured for a trained student | experiment-developer | T-13, T-23 | todo |
-| T-10 | 0 | Quality against cost plots, with the Pareto front | plots are listed in the report's dictionary | experiment-developer | T-06, T-09 | todo |
+| T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | review |
+| T-09 | 0 | Cost metrics: add throughput and peak GPU memory | every cost metric in PROMPT.md is measured for a trained student | experiment-developer | T-13, T-23 | blocked (measured by T-23; done once T-14 merges the benchmark stage and J-02 passes) |
+| T-10 | 0 | Quality against cost plots, with the Pareto front | plots are listed in the report's dictionary | experiment-developer | T-06, T-09 | doing |
 | T-11 | 1 | Multi-teacher KD with a configurable aggregation | two teachers train one student from the YAML alone; factories chosen by a `kind` param, not entry name (T-07 #8, KDM-01/02) | experiment-developer | T-03, T-05 | todo |
 | T-12 | 0 | Make resume with `ImageData` replay the right images (`images.py:88`) | a resumed run sees the same batches as an uninterrupted one, in a test | experiment-developer | | done |
 | T-13 | 0 | F-01 benchmark stage | the stage writes `benchmark/<metric>` for the named node | framework-developer | F-01 | done |
@@ -26,9 +26,9 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-20 | 0 | Save per-image predictions and named/"other" recall for paired comparison | see EVAL items in `RESEARCH_evaluation.md` | experiment-developer | T-05, T-06 | todo |
 | T-21 | 1 | Feature KD: projector `kind`/`out_norm`, teacher normalisation and centring, `cos.weight` sweep 1/5/25 (KDF-01, 02) | see `RESEARCH_kd-feature.md` | experiment-developer | T-11 | todo |
 | T-22 | 1 | RSD loss for CNN-ViT pairs (KDF-03) | known-value test, YAML entry, smoke config | experiment-developer | T-21 | todo |
-| T-23 | 0 | F-17 correct and extend `inference_cost` | FLOPs match two hand-derived ViT values; throughput, peak memory and nominal size reported; caller's model unchanged | framework-developer | F-17 | review (round 2) |
+| T-23 | 0 | F-17 correct and extend `inference_cost` | FLOPs match two hand-derived ViT values; throughput, peak memory and nominal size reported; caller's model unchanged | framework-developer | F-17 | done |
 | T-24 | 1 | F-16 per-class weights in `DKD` | known-value test; default unchanged | framework-developer | F-16 | doing |
-| T-25 | 0 | F-08 save `last.pt` during a fit, and F-14 failure traceback | a killed fit can be resumed; a failed trial's folder holds the traceback | framework-developer | T-13 | review |
+| T-25 | 0 | F-08 save `last.pt` during a fit, and F-14 failure traceback | a killed fit can be resumed; a failed trial's folder holds the traceback | framework-developer | T-13 | done |
 | T-26 | 0 | F-10 stage labels, with the report loader following | two evaluate stages keep both scores in `summary.json` | framework-developer | T-06, T-13 | todo |
 | T-27 | 0 | F-12 scheduler length, then F-06 batch limits | `total_steps` leaves every YAML; limits settable from the YAML | framework-developer | T-05, T-13 | todo |
 | T-28 | 0 | F-11 run manifest, used by the pipeline's `run.py` | dataset, split, batch size and commit are in every run folder | framework-developer | T-05, T-13 | todo |
@@ -42,5 +42,5 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 
 | ID | Command | Look for | Status |
 |---|---|---|---|
-| J-01 | with the merged code in `~/imagenet-classification` on kudu: `bash experiments/pipeline/submit.sh smoke/classification --sweep smoke` | `t000_s0` to `t007_s0` in `~/imagenet-classification-runs/smoke_classification_smoke/<time>/`, each `status.json` completed and `summary.json` with `benchmark/*` | wait for T-14 to merge |
-| J-02 | `uv run pytest tests/unit/test_benchmarks.py` on a GPU node | all pass, and the CUDA peak-memory test is not skipped | wait for T-23 to merge |
+| J-01 | with the merged code in `~/imagenet-classification` on kudu: `bash experiments/pipeline/submit.sh smoke/classification --sweep smoke` | `t000_s0` to `t007_s0` in `~/imagenet-classification-runs/smoke_classification_smoke/<time>/`, each `status.json` completed and `summary.json` with `benchmark/*`. Also compare the times of the last `eval/val/*` event and the `checkpoint/last` event after it: that is the cost of a save | wait for T-14 to merge |
+| J-02 | with the merged code on a kudu GPU node: `uv run pytest tests/unit/test_benchmarks.py` | all pass, and the CUDA peak-memory test passes rather than skips. In J-01's `summary.json`, `benchmark/throughput_spread` should be under 0.05 | can run now |
