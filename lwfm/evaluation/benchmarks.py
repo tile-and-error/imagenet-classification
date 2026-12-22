@@ -42,11 +42,15 @@ def inference_cost(
 
     params_m                 parameters, including those packed in int8 layers
     size_mb                  parameters and saved buffers at their bit widths
-    gflops                   for one image, 2 per multiply-add
+    gflops                   for one image, 2 per multiply-add. Of torch's int8
+                             kernels, only linear and conv2d (also with a fused
+                             ReLU) are counted; others, e.g. conv1d, conv3d and
+                             matmul, silently count 0
     latency_ms_median, _p95  for a batch of one
     throughput_img_s         at throughput_batch, the smallest of `batch_sizes`
-                             (ascending) within 2% of the fastest. Absent, like
-                             the next two, if none fits in memory
+                             (ascending) within 2% of the fastest. On CUDA only,
+                             the search stops at a size that does not fit in
+                             memory; if none fits, this and the next two are absent
     throughput_batch
     throughput_spread        (max - min) / median of 5 timings
     peak_mem_mb_b1, _b64, _best
@@ -56,8 +60,11 @@ def inference_cost(
                              counted. Absent if the batch does not fit
 
     `weight_bits` gives the width of tensors stored wider than they would be deployed,
-    by their name in `model.state_dict()`: 4 for a fake-quantised int4 weight, 1 for a
-    pruning mask. Masked weights count as dense everywhere.
+    by their name in `model.state_dict()`, e.g. 4 for a fake-quantised int4 weight.
+
+    Call `prune.remove` on a pruned model first: its float mask doubles `size_mb`, and
+    applying it is timed. `size_mb` never reflects sparsity, as zeros count like any
+    weight, so derive the sparse size from the sparsity.
 
     The device, dtypes and throughput at each batch size are logged at level INFO."""
     device = example.device
@@ -189,9 +196,10 @@ EXTRA_FLOPS: dict[Callable[..., Tensor], Callable[..., int]] = {
 
 
 def _seconds(model: nn.Module, batch: Tensor, *, passes: int) -> float:
-    sync = {"cuda": torch.cuda.synchronize, "mps": torch.mps.synchronize}.get(
-        batch.device.type, lambda: None
-    )
+    sync = {
+        "cuda": lambda: torch.cuda.synchronize(batch.device),
+        "mps": torch.mps.synchronize,
+    }.get(batch.device.type, lambda: None)
     sync()
     start = time.perf_counter()
     for _ in range(passes):

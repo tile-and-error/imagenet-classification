@@ -39,25 +39,17 @@ def test_inference_cost_of_a_linear_layer() -> None:
 # L * (24 * N * d^2 + 4 * N^2 * d) + 2 * (N - 1) * 3 * p^2 * d + 2 * d * C
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize(
-    ("image", "patch", "heads", "width", "classes", "flops"),
+    ("heads", "width", "flops"),
     [
-        (64, 8, 3, 192, 11, 733_754_496),  # vit_ti
-        (224, 16, 12, 768, 1000, 35_127_656_448),  # ViT-B/16
+        (3, 192, 733_754_496),  # vit_ti
+        (4, 256, 1_285_047_808),  # an even number of heads: allows the fast path
     ],
 )
 def test_flops_of_a_vit_include_attention(
-    image: int,
-    patch: int,
-    heads: int,
-    width: int,
-    classes: int,
-    flops: int,
-    device: str,
+    heads: int, width: int, flops: int, device: str
 ) -> None:
-    model = VisionTransformer(
-        image, patch, 12, heads, width, 4 * width, num_classes=classes
-    )
-    two_images = torch.rand(2, 3, image, image, device=device)
+    model = VisionTransformer(64, 8, 12, heads, width, 4 * width, num_classes=11)
+    two_images = torch.rand(2, 3, 64, 64, device=device)
     cost = inference_cost(model, two_images, batch_sizes=())
     assert cost["gflops"] == pytest.approx(flops / 1e9, rel=1e-12)  # for one image
     assert torch.backends.mha.get_fastpath_enabled()

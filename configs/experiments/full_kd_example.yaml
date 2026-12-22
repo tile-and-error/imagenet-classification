@@ -176,7 +176,10 @@ recipe:
       split: val
   # Measures one node alone, on one val sample and the run's device, and writes
   # benchmark/<metric>:
-  #   params_m, size_mb                    size at each weight's stored bit width
+  #   params_m, size_mb                    size at each weight's stored bit width. Call
+  #                                        prune.remove first: a float mask doubles
+  #                                        size_mb and is timed. size_mb never reflects
+  #                                        sparsity: derive the sparse size from it
   #   gflops                               one image, 2 per multiply-add
   #   latency_ms_median, latency_ms_p95    batch of 1
   #   throughput_img_s, throughput_batch, throughput_spread
