@@ -4,19 +4,29 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 
 | ID | Phase | Task | Done when | Role | Needs | Status |
 |---|---|---|---|---|---|---|
-| T-01 | 0 | Research `kd-logit` | `RESEARCH_kd-logit.md` exists, covering the KD, DKD and DIST losses we have | researcher | | doing |
+| T-01 | 0 | Research `kd-logit` | `RESEARCH_kd-logit.md` exists, covering the KD, DKD and DIST losses we have | researcher | | done |
 | T-02 | 0 | Research `kd-feature` | topic file exists, covering the projector choice and CNN-ViT pairs | researcher | | doing |
-| T-03 | 0 | Research `kd-multi-teacher` | topic file exists, covering aggregation of logits and of features | researcher | | doing |
-| T-04 | 0 | Research `evaluation` | topic file exists, covering each cost metric in PROMPT.md and how to measure it fairly | researcher | | doing |
-| T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | doing |
-| T-06 | 0 | Report loader, results table and training curves | one command turns a runs folder into `reports/<name>/`; tested on a small fake runs folder | experiment-developer | | doing |
-| T-07 | 0 | Review the run folder's contents and the `lwfm` interfaces that `experiments/utils` uses | ranked findings and any framework proposals handed back | senior-reviewer | | doing |
+| T-03 | 0 | Research `kd-multi-teacher` | topic file exists, covering aggregation of logits and of features | researcher | | done |
+| T-04 | 0 | Research `evaluation` | topic file exists, covering each cost metric in PROMPT.md and how to measure it fairly | researcher | | done |
+| T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | review |
+| T-06 | 0 | Report loader, results table and training curves | one command turns a runs folder into `reports/<name>/`; tested on a small fake runs folder | experiment-developer | | review |
+| T-07 | 0 | Review the run folder's contents and the `lwfm` interfaces that `experiments/utils` uses | ranked findings and any framework proposals handed back | senior-reviewer | | done |
 | T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | todo |
-| T-09 | 0 | Cost metrics: add throughput and peak GPU memory | every cost metric in PROMPT.md is measured for a trained student | experiment-developer | T-04, F-01 | todo |
+| T-09 | 0 | Cost metrics: add throughput and peak GPU memory | every cost metric in PROMPT.md is measured for a trained student | experiment-developer | F-01, F-17 | todo |
 | T-10 | 0 | Quality against cost plots, with the Pareto front | plots are listed in the report's dictionary | experiment-developer | T-06, T-09 | todo |
-| T-11 | 1 | Multi-teacher KD with a configurable aggregation | two teachers train one student from the YAML alone | experiment-developer | T-03, T-05 | todo |
+| T-11 | 1 | Multi-teacher KD with a configurable aggregation | two teachers train one student from the YAML alone; factories chosen by a `kind` param, not entry name (T-07 #8, KDM-01/02) | experiment-developer | T-03, T-05 | todo |
+| T-12 | 0 | Make resume with `ImageData` replay the right images (`images.py:88`) | a resumed run sees the same batches as an uninterrupted one, in a test | experiment-developer | | doing |
+| T-13 | 0 | F-01 benchmark stage | the stage writes `benchmark/<metric>` for the named node | framework-developer | F-01 | doing |
+| T-14 | 0 | Resume command and cluster script for the pipeline | `experiments.pipeline.run` can resume a trial, and be submitted | experiment-developer | T-05 | todo |
+| T-15 | 0 | F-02 best weights | recipes naming `fit.best` score those weights, resume included | framework-developer | T-13 | todo |
+| T-16 | 0 | F-03 skip unread nodes, then drop `drop_unused` | an unread frozen teacher is not built, per row | framework-developer | T-15, T-05 | todo |
+| T-17 | 1 | Correct E2's settings from T-01: `dist.weight` 2.0, DKD beta {0.5, 1, 2} at T = 1, `T` exposed; sweep loss with teacher | sweep updated, with the reason in comments | experiment-developer | T-05, F-16 | todo |
+| T-18 | 1 | Logit KD additions KDL-02, 03, 04, 07 | see `RESEARCH_kd-logit.md`; split when started | experiment-developer | T-17 | todo |
+| T-19 | 1 | Label-only baselines tuned per student (AdamW for `vit_ti`) | baseline sweep per student in `sweeps.py` | experiment-developer | T-05 | todo |
+| T-20 | 0 | Save per-image predictions and named/"other" recall for paired comparison | see EVAL items in `RESEARCH_evaluation.md` | experiment-developer | T-05, T-06 | todo |
 
 # Jobs for the user
 
 | ID | Command | Look for | Status |
 |---|---|---|---|
+| J-01 | `python -m experiments.pipeline.run smoke/classification --sweep smoke` on a GPU machine | 8 folders `t000_s0` to `t007_s0` under `runs/smoke_classification_smoke/<time>/`, each `status.json` completed | wait for T-05 to merge |

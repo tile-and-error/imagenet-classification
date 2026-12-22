@@ -4,16 +4,17 @@ Nothing in `lwfm/` changes until its proposal here says `Status: approved`, and 
 can approve one. Found by reading `simple-kd` at c78527b.
 
 ## F-01 Make the benchmark stage measure something
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: `BenchmarkStage.execute` returns empty results, although `inference_cost` exists in
 `lwfm/evaluation/benchmarks.py` and the default recipe includes a benchmark.
 Change: the stage calls `inference_cost` on the chosen deployed node and writes each value as
 `benchmark/<metric>`. The YAML is unchanged.
 Saves: a separate cost script for every experiment.
 Risk: low. Runs that list a benchmark stage take slightly longer.
+Review note (T-07): Honour `benchmark.node`, which is validated then dropped (builder.py:330). `inference_cost` itself is wrong for int8 and ViT attention: see F-17. Two benchmarked models need F-10.
 
 ## F-02 Save `fit.best` and load the weights a stage names
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: `FitStage` never gives `ModelCheckpoint` a metric, so no best weights are saved.
 `EvaluateStage` and `BenchmarkStage` never receive `weights`, so a recipe asking for
 `fit.best` silently scores the last weights in memory.
@@ -21,15 +22,17 @@ Change: pass `objective` to the checkpoint, and load the named weights before ea
 Saves: custom checkpoint handling. Makes existing YAML mean what it says.
 Risk: medium. Scores of recipes that use `fit.best` will change. Metrics read the whole graph,
 so training-only nodes such as probes need a defined behaviour. Resume must be covered.
+Review note (T-07): `evaluate.metrics` is also dropped (builder.py:330). `<fit>.last` is wrong once a second fit has run. Restore the shared graph after loading best weights. A mid-fit resume keeps `best_value` but not `best.pt`.
 
 ## F-03 Skip nodes that nothing reads
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: a loss with weight 0 is dropped, but its teacher is still built and run on every
 batch (`ExecutionGraph.forward`). The reference YAML says it need not run. One large YAML
 listing several teachers would pay for all of them in every trial.
 Change: do not build frozen nodes that no active loss, metric or other needed node reads.
 Saves: one YAML file per teacher set-up.
 Risk: medium. Changes which nodes appear in a run's graph and checkpoints.
+Review note (T-07): A metric that reads the teacher keeps it running. Building fewer models changes the random stream, so initial student weights must stay equal for a seed. Would replace `drop_unused` in the pipeline's `run.py` if it works per row.
 
 ## F-04 A recipe stage for compression
 Status: proposed
@@ -41,19 +44,21 @@ Saves: a second pipeline for compressed models.
 Risk: high. Quantised modules may not load from a plain `state_dict`. Do not approve yet.
 
 ## F-05 Build the callbacks listed in the YAML
-Status: proposed
+Status: approved (user, 2026-12-22); behaviour for a dropped loss still to be decided
 Problem: `callbacks` entries are validated, then ignored without a message.
 Change: `ExperimentBuilder.build` takes `callback_factories`, as it does for losses.
 Saves: custom runners for loss ramps, early stopping and gradual pruning.
 Risk: low.
+Review note (T-07): Not low risk as stated: weight-0 losses are dropped (builder.py:215) and `LossWeightSchedule` raises if its loss is absent (callbacks.py:151), so a DKD ramp would crash E2's KD and DIST rows.
 
 ## F-06 Set batch limits from the YAML
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: `Trainer` has `limit_train_batches` and `limit_val_batches`, but `TrainingConfig`
 does not, so a smoke config cannot run for only a few batches.
 Change: add both to `TrainingConfig`.
 Saves: separate tiny datasets for smoke runs.
 Risk: low.
+Review note (T-07): Do after F-12 is decided: batch limits change the step count and break hand-typed `total_steps`.
 
 ## F-07 Stop ignoring `lwfm/data/`
 Status: proposed
@@ -63,3 +68,81 @@ Change: add `!lwfm/data/` to `.gitignore`.
 Saves: lost files.
 Risk: none, apart from the 2 lint errors becoming visible. The Stop hook in
 `.claude/settings.json` fails on lint errors, so fix them in the same change.
+Review note (T-07): Left unticked by the user on 2026-12-22. `data*/` also matches `experiments/datamodule/`; `/data*/` alone would be the simpler fix.
+
+## F-08 Save `last.pt` during training
+Status: proposed
+Problem: `last.pt` is written only in `on_fit_end` (callbacks.py:271), so SIGTERM (Slurm time limit), SIGKILL or a node failure loses the whole fit.
+Change: `ModelCheckpoint` also saves it after each validation, or each epoch if there is none. YAML unchanged.
+Saves: signal handling in every experiment, and lost GPU time.
+Risk: low. Must run after other callbacks. Files are large (192 MB in the smoke run, 102 MB of it the frozen teacher).
+
+## F-09 Resume a whole sweep
+Status: proposed
+Problem: `resume` takes one trial and `build` always starts a new folder (builder.py:74), so a killed sweep restarts from row 0.
+Change: `ExperimentBuilder.build(..., resume_dir=Path(...))` skips completed trials, resumes partial ones and runs the rest.
+Saves: per-experiment bookkeeping; replaces `skip_if_completed`.
+Risk: medium. Must refuse a folder whose configs differ. Most useful after F-08.
+
+## F-10 Label every event with its stage
+Status: proposed
+Problem: `event.stage` is never set (evaluator.py:86), so with two evaluate stages `summary.json` keeps only the last score. Dense and compressed scores would collide.
+Change: `Recipe` sets the stage name on the router; `summary.json` groups values by stage.
+Saves: guessing from event order which model a score belongs to.
+Risk: low now, higher once real runs exist: it changes the summary format, and the T-06 loader must follow.
+
+## F-11 Let an experiment add to the manifest
+Status: proposed
+Problem: dataset, split, batch size and git commit are saved nowhere; the builder passes no `manifest_fields` (builder.py:305).
+Change: `build(..., manifest={...})`, and the same for `resume`.
+Saves: a second metadata file per run.
+Risk: low.
+
+## F-12 Give the scheduler factory its length
+Status: proposed
+Problem: `total_steps` is typed by hand (e1.yml:54) and a wrong value fails silently: a one-cycle of 6800 steps run for 1700 ends near its peak LR.
+Change: `FitStage` passes `total_steps=trainer.scheduler_steps(...)` to the scheduler factory; it leaves the YAML.
+Saves: a hand-computed number in every config.
+Risk: medium. Every scheduler factory must accept it; reject a value left in the YAML.
+
+## F-13 Settings per fit stage
+Status: proposed
+Problem: every fit shares one optimiser, schedule and epoch count (builder.py:234-248), so fine-tuning at a lower LR cannot be written.
+Change: optional `training` and `optimizer` overrides on a fit stage.
+Saves: a second experiment for each fine-tune.
+Risk: medium. Design with F-04; needs F-10 and F-12.
+
+## F-14 Record the traceback of a failed trial
+Status: proposed
+Problem: `Trial` calls `router.close()` (experiment.py:47-53), bypassing `OutputRouter.__exit__`, so only `failed` is saved.
+Change: `Trial` uses its router as a context manager.
+Saves: searching cluster logs.
+Risk: low. The status event is renamed from `experiment/status` to `status`.
+
+## F-15 Run the preflight on two samples
+Status: proposed
+Problem: every model runs on a full training batch on the CPU first (builder.py:231).
+Change: `_preflight_sample` keeps the first 2 samples.
+Saves: up to about a minute per trial (upper bound from one smoke run).
+Risk: low.
+
+## F-16 Per-class weights in `DKD`
+Status: proposed
+Problem: `KD` takes `weight` but `DKD` does not (distillation.py:54), so "other" (80% of images) dominates it and E2 is unfair when KD is class-weighted. From T-01.
+Change: `DKD(alpha, beta, T, weight=None)`, weighting images as `KD` does.
+Saves: a duplicate DKD in `experiments/`.
+Risk: low; default unchanged.
+
+## F-17 Correct and extend `inference_cost`
+Status: proposed
+Problem: benchmarks.py:20-45 undercounts ViT attention FLOPs, reports 0 parameters for a dynamic-int8 layer, has no throughput or peak memory, and alters the caller's model. From T-04 and T-07.
+Change: `inference_cost(model, example, *, batch_sizes=(1, 2, ..., 1024), weight_bits=None)` works on a copy, adds throughput, its batch size, peak memory and nominal size, and records device and precision.
+Saves: a second cost script.
+Risk: low; `gflops` and `size_mb` values change. T-09 depends on it.
+
+## F-18 Evaluate at a stated precision
+Status: proposed
+Problem: the evaluator never uses autocast (evaluator.py:64-67), so bf16 cost would sit beside fp32 quality. From T-04.
+Change: optional `precision` on evaluate and benchmark stages, default fp32.
+Saves: custom evaluation loops.
+Risk: low.
