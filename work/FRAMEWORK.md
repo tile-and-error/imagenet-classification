@@ -136,7 +136,7 @@ Saves: a duplicate DKD in `experiments/`.
 Risk: low; default unchanged.
 
 ## F-17 Correct and extend `inference_cost`
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-23; CUDA paths not yet run)
 Problem: benchmarks.py:20-45 undercounts ViT attention FLOPs, reports 0 parameters for a dynamic-int8 layer, has no throughput or peak memory, and alters the caller's model. From T-04 and T-07.
 Change: `inference_cost(model, example, *, batch_sizes=(1, 2, ..., 1024), weight_bits=None)` works on a copy, adds throughput, its batch size, peak memory and nominal size, and records device and precision.
 Saves: a second cost script.
