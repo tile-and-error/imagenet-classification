@@ -17,7 +17,8 @@ class Sweep:
     objective: str | None = None  # a val/ metric, if not the YAML's
 
 
-# E1's best weights, used by E2-E4. Its best kd.T and kd.class_weighted go in the YAML
+# E1's best weights, used by E2-E4. Its best kd.T and kd.class_weighted go in the
+# YAML, and dkd.class_weighted must match the latter
 BEST_CE, BEST_KD = 0.1, 0.9
 
 SWEEPS = {
@@ -36,15 +37,27 @@ SWEEPS = {
             ),
         )
     ),
-    # Is another logit loss better? KD, DKD, DKD with a large beta, DIST
+    # Is another logit loss better, and does that depend on the teacher? KD, DKD with
+    # three betas and DIST, each with a CNN and a ViT teacher: 10 trials. E1's first row
+    # is the baseline without a teacher.
+    # - Teachers: for a ResNet-18 on ImageNet, DKD and DIST beat KD with a ResNet-34
+    #   teacher (WKD, arXiv 2412.08139, tables 4 and 10) but not with Swin-T or
+    #   Mixer-B/16 (OFA-KD, table 1)
+    # - dkd.beta: the ImageNet range at T = 1. 8 is a CIFAR-100 value, for T = 4 and a
+    #   20-epoch warm-up (DKD, arXiv 2203.08679, appendix A.2)
+    # - dist.weight: the paper's beta = gamma = 2 with CE 1 (DIST, arXiv 2205.10536)
+    # - kd.T is E1's best for resnet50, so KD is not tuned for vit_b16
     "e2_logit_losses": Sweep(
-        {
-            "ce.weight": [BEST_CE, 1.0, 1.0, 1.0],
-            "kd.weight": [BEST_KD, 0.0, 0.0, 0.0],
-            "dkd.weight": [0.0, 1.0, 1.0, 0.0],
-            "dkd.beta": [0.5, 0.5, 8.0, 0.5],
-            "dist.weight": [0.0, 0.0, 0.0, 1.0],
-        }
+        cartesian(
+            {"teacher.name": ["resnet50", "vit_b16"]},
+            {
+                "ce.weight": [BEST_CE, 1.0, 1.0, 1.0, 1.0],
+                "kd.weight": [BEST_KD, 0.0, 0.0, 0.0, 0.0],
+                "dkd.weight": [0.0, 1.0, 1.0, 1.0, 0.0],
+                "dkd.beta": [0.5, 0.5, 1.0, 2.0, 0.5],
+                "dist.weight": [0.0, 0.0, 0.0, 0.0, 2.0],
+            },
+        )
     ),
     # Does matching features help? CE + cos, CE + MSE, KD + cos, cos only (no labels:
     # the student's own logits stay untrained, so only the probe's score is fair)
@@ -65,21 +78,22 @@ SWEEPS = {
             {"teacher.name": list(TEACHERS)},
         )
     ),
-    # Every loss and student once: baseline, KD, class-weighted KD, DKD, DIST, cos,
-    # MSE, cos with a ViT student
+    # Every loss and student once: baseline, KD, class-weighted KD, DKD, class-weighted
+    # DKD, DIST, cos, MSE, cos with a ViT student
     "smoke": Sweep(
         {
-            "ce.weight": [1.0, 0.1, 0.1, 1.0, 1.0, 1.0, 1.0, 1.0],
-            "kd.weight": [0.0, 0.9, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0],
-            "kd.class_weighted": [False, False, True, *[False] * 5],
-            "dkd.weight": [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-            "dist.weight": [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-            "cos.weight": [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
-            "mse.weight": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            "probe_ce.weight": [1.0] * 8,
-            "student.name": [*["resnet18"] * 7, "vit_ti"],
-            "projector.in_dim": [*[512] * 7, 192],
-            "probe.in_features": [*[512] * 7, 192],
+            "ce.weight": [1.0, 0.1, 0.1, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            "kd.weight": [0.0, 0.9, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            "kd.class_weighted": [False, False, True, *[False] * 6],
+            "dkd.weight": [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            "dkd.class_weighted": [*[False] * 4, True, *[False] * 4],
+            "dist.weight": [0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0],
+            "cos.weight": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+            "mse.weight": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            "probe_ce.weight": [1.0] * 9,
+            "student.name": [*["resnet18"] * 8, "vit_ti"],
+            "projector.in_dim": [*[512] * 8, 192],
+            "probe.in_features": [*[512] * 8, 192],
         }
     ),
 }

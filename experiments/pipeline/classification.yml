@@ -54,19 +54,23 @@ losses:
       weight: 0.9 # alpha
       T: 4.0
       class_weighted: false
-  dkd: # DKD: target-class and non-target-class KL, weighted separately
+  dkd: # make_dkd(*, alpha, beta, T, class_weighted) -> DKD: target-class and
+    # non-target-class KL, weighted separately
     # Starts at full weight: the framework can't apply a loss ramp from YAML yet (F-05)
     inputs: [student.logits, teacher.logits, targets.class]
     params:
       weight: 0.0
-      alpha: 0.5 # target-class term
-      beta: 0.5 # non-target-class term
+      alpha: 1.0 # target-class term; the official code's ImageNet value (paper: 0.5)
+      beta: 0.5 # non-target-class term; ImageNet 0.5 to 2 at T = 1, CIFAR-100 2 to 8 at 4
+      T: 1.0
+      class_weighted: false # set as kd.class_weighted, to compare the two fairly
   dist: # DIST: matches correlations rather than exact probabilities
     inputs: [student.logits, teacher.logits]
     params:
-      weight: 0.0
+      weight: 0.0 # 2.0 in the paper, with ce.weight 1.0
       beta: 1.0 # across classes, per image
       gamma: 1.0 # across images, per class
+      T: 1.0 # the paper's for ImageNet; 4.0 for CIFAR-100
   cos: # EmbedCos: 1 - cosine similarity
     inputs: [projector.embed, teacher.embed]
     params:

@@ -4,7 +4,7 @@ from torch import nn
 
 from experiments.utils.data.images import ImageData
 from experiments.utils.models.teachers import teacher_outputs
-from lwfm.techniques.distillation import KD, EmbedMSE
+from lwfm.techniques.distillation import DKD, KD, EmbedMSE
 
 
 def make_ce(data: ImageData) -> nn.Module:
@@ -13,6 +13,17 @@ def make_ce(data: ImageData) -> nn.Module:
 
 def make_kd(data: ImageData, *, T: float, class_weighted: bool) -> nn.Module:
     return KD(T, data.class_weights() if class_weighted else None)
+
+
+def make_dkd(
+    data: ImageData,
+    *,
+    alpha: float,
+    beta: float,
+    T: float = 1.0,  # experiments/kd/e2.yml sets neither this nor class_weighted
+    class_weighted: bool = False,
+) -> nn.Module:
+    return DKD(alpha, beta, T, data.class_weights() if class_weighted else None)
 
 
 def make_mse(data: ImageData, *, teacher: str) -> nn.Module:

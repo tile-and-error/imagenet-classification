@@ -123,8 +123,7 @@ def build(runs: Path, monkeypatch: pytest.MonkeyPatch) -> Build:
 def settings(config: ExperimentConfig) -> ExperimentConfig:
     """What decides a trial's result. Left out, as the two layouts differ in them:
     the name; losses with weight 0, which are never built; callbacks, which the
-    builder ignores (kd/e2.yml lists a DKD ramp that is not applied); and the recipe,
-    which the test compares itself."""
+    builder ignores; and the recipe, which the test compares itself."""
     raw = config.model_dump(exclude={"name", "callbacks", "recipe"})
     raw["losses"] = {
         n: raw["losses"][n] for n, x in config.losses.items() if x.weight > 0
@@ -141,11 +140,12 @@ def first_losses(trial: Trial) -> dict[str, Tensor]:
     return terms | {"total": total.detach()}
 
 
+# Not E2: the pipeline's follows the DKD and DIST papers, and varies the teacher, while
+# experiments/kd keeps its original settings. E2 has its own tests below
 @pytest.mark.parametrize(
     ("old", "sweep"),
     [
         ("e1", "e1_logit_kd"),
-        ("e2", "e2_logit_losses"),
         ("e3", "e3_embedding_kd"),
         ("e4", "e4_teachers"),
     ],
@@ -174,6 +174,53 @@ def test_sweep_builds_the_same_trials_as_kd(build: Build, old: str, sweep: str) 
         torch.testing.assert_close(old_state, new_state, rtol=0, atol=0)
         torch.testing.assert_close(first_losses(a), first_losses(b), rtol=0, atol=0)
     assert count == len(next(iter(SWEEPS[sweep].rows.values())))
+
+
+E2_LOSSES = [
+    {"ce": {"weight": 0.1}, "kd": {"weight": 0.9, "T": 4.0, "class_weighted": False}},
+    *[
+        {
+            "ce": {"weight": 1.0},
+            "dkd": {
+                "weight": 1.0,
+                "alpha": 1.0,
+                "beta": beta,
+                "T": 1.0,
+                "class_weighted": False,  # as for KD
+            },
+        }
+        for beta in (0.5, 1.0, 2.0)
+    ],
+    {
+        "ce": {"weight": 1.0},
+        "dist": {"weight": 2.0, "beta": 1.0, "gamma": 1.0, "T": 1.0},
+    },
+]
+
+
+def test_e2_compares_each_logit_loss_under_a_cnn_and_a_vit_teacher(
+    build: Build,
+) -> None:
+    expected = [(t, losses) for t in ("resnet50", "vit_b16") for losses in E2_LOSSES]
+    trials = build(
+        lambda: pipeline.main(["classification", "--sweep", "e2_logit_losses"])
+    )
+    for trial, (teacher, losses) in zip(trials, expected, strict=True):
+        config = trial.context.config
+        assert set(config.models) == {"student", "teacher"}
+        assert config.models["teacher"].params["name"] == teacher
+        on = {name: x.params for name, x in config.losses.items() if x.weight > 0}
+        assert on == losses
+        terms = first_losses(trial)
+        assert terms.keys() == losses.keys() | {"total"}
+        assert all(term.isfinite() for term in terms.values())
+
+
+def test_kd_e2_still_builds_with_the_shared_factories(build: Build) -> None:
+    # Its YAML sets neither dkd.T nor dkd.class_weighted
+    trials = [first_losses(trial).keys() for trial in build(lambda: kd.main("e2"))]
+    on = [{"ce", "kd"}, {"ce", "dkd"}, {"ce", "dkd"}, {"ce", "dist"}]
+    assert trials == [names | {"total"} for names in on]
 
 
 def test_smoke_sweep_builds_and_covers_every_loss_and_student(
