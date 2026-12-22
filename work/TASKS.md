@@ -40,3 +40,15 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | ID | Command | Look for | Status |
 |---|---|---|---|
 | J-01 | `python -m experiments.pipeline.run smoke/classification --sweep smoke` on a GPU machine | 8 folders `t000_s0` to `t007_s0` under `runs/smoke_classification_smoke/<time>/`, each `status.json` completed | wait for the T-05 fix, and better after T-14, which adds the cluster script and cost metrics |
+
+# Resume here
+
+State when the usage limit was reached, 2026-12-22. Check each branch's log first: its agent may have committed since.
+
+| Task | Branch | Next step |
+|---|---|---|
+| T-05 | `worktree-agent-a5aa345fb7f1ee47d` | `kd-pipeline` has 6 failing tests in `test_pipeline.py`: the fixture patches `images.DataLoader`, but T-12's `TrainLoader` is used for training. Merge the fix, then run the full tests before committing |
+| T-06 | `worktree-agent-acc4af5a72b45ed72` | round 1 fixes are in 5a76d3d; round 2 review was running. Merge only on `approve` |
+| T-23 | find it with `git worktree list` | F-17 was being built, including the pruned and parametrised cases; then `senior-reviewer` |
+
+Then start T-08, and T-14 with T-30. Ask the user about the F-03 amendment (before T-16) and F-19 (before phase 2).
