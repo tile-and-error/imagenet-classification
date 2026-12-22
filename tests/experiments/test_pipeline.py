@@ -343,6 +343,32 @@ def test_command_rejects_a_mistyped_address_of_an_unused_model(
         build(lambda: pipeline.main(["classification", "--sweep", "typo"]))
 
 
+@pytest.mark.parametrize(
+    ("rows", "address"),
+    [
+        ({"kd.T": [4.0, 4.0], "projector.out_dim": [2048, 768]}, "projector.out_dim"),
+        (
+            {
+                "ce.weight": [1.0] * 2,
+                "kd.weight": [0.0] * 2,
+                "teacher.name": ["resnet50", "resnet34"],
+            },
+            "teacher.name",
+        ),
+        ({"projector.out_dim": [2048, 768]}, "projector.out_dim"),  # nothing left
+    ],
+)
+def test_command_rejects_rows_that_differ_only_in_unused_models(
+    build: Build,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: dict[str, list[float | str]],
+    address: str,
+) -> None:
+    monkeypatch.setitem(SWEEPS, "copies", Sweep(rows))
+    with pytest.raises(ValueError, match=rf"rows 0 and 1 differ only in \['{address}"):
+        build(lambda: pipeline.main(["classification", "--sweep", "copies"]))
+
+
 # --- running and resuming a trial -----------------------------------------------
 
 

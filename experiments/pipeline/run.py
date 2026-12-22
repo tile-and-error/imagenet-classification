@@ -13,6 +13,7 @@ resume with both as they were.
 
 from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
+from itertools import combinations
 from pathlib import Path
 
 from experiments.pipeline.sweeps import SWEEPS, Sweep
@@ -106,13 +107,23 @@ def drop_unused_columns(
 ) -> HyperparameterTable:
     """Without the columns that set a model of `config` that `kept` left out: rows that
     vary the student also set projector.in_dim, whether or not a loss reads it.
-    Call drop_unused first: it raises on a mistyped address, which this could hide."""
-    dropped = config.models.keys() - kept.models.keys()
-    return {
-        address: column
-        for address, column in rows.items()
-        if address.partition(".")[0] not in dropped
-    }
+    Call drop_unused first: it raises on a mistyped address, which this could hide.
+    Raises if rows that differed no longer do, as each would train the same trial."""
+    models = config.models.keys() - kept.models.keys()
+    dropped = {name for name in rows if name.partition(".")[0] in models}
+    trials = [
+        (row, {name: value for name, value in row.items() if name not in dropped})
+        for row in HyperParameters(rows)
+    ]
+    for (i, (row, left)), (j, (other, other_left)) in combinations(
+        enumerate(trials), 2
+    ):
+        if left == other_left and row != other:
+            differ = sorted(name for name in dropped if row[name] != other[name])
+            raise ValueError(
+                f"rows {i} and {j} differ only in {differ}, of models no loss uses"
+            )
+    return {name: column for name, column in rows.items() if name not in dropped}
 
 
 def make_data() -> ImageData:
