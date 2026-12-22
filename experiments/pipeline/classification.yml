@@ -73,7 +73,7 @@ losses:
     inputs: [projector.embed, teacher.embed]
     params:
       weight: 0.0
-      teacher: resnet50 # whose statistics to use: always the same as teacher.name
+      teacher: resnet50 # whose statistics to use: run.py checks it matches teacher.name
   probe_ce: # class-weighted cross-entropy, training the probe only
     inputs: [probe.logits, targets.class]
     params:

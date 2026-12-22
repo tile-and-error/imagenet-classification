@@ -15,7 +15,7 @@ from torchvision.io import write_png
 
 from experiments.kd import run as kd
 from experiments.pipeline import run as pipeline
-from experiments.pipeline.sweeps import SWEEPS
+from experiments.pipeline.sweeps import SWEEPS, Sweep
 from experiments.utils import runner
 from experiments.utils.data import images, splits
 from experiments.utils.data.datasets import DATASETS
@@ -237,6 +237,58 @@ def test_drop_unused_leaves_out_models_that_no_row_needs() -> None:
 def test_drop_unused_keeps_everything_one_row_needs() -> None:
     config = ExperimentConfig.model_validate(yaml.safe_load(CONFIG))
     assert pipeline.drop_unused(config, {"cos.weight": [0.0, 1.0]}) == config
+
+
+def test_drop_unused_keeps_what_a_needed_model_reads() -> None:
+    raw = yaml.safe_load(CONFIG)
+    raw["models"]["a"] = {"inputs": ["inputs.image"], "outputs": ["x"]}
+    raw["models"]["b"] = {"inputs": ["a.x"], "outputs": ["y"]}
+    raw["losses"]["on_b"] = {
+        "inputs": ["b.y", "targets.class"],
+        "params": {"weight": 1.0},
+    }
+    config = ExperimentConfig.model_validate(raw)
+    assert set(pipeline.drop_unused(config).models) == {"student", "a", "b"}
+
+
+MSE_CONFIG = """
+schema_version: 1
+name: tiny
+seeds: [0]
+models:
+  student: {inputs: [inputs.image], outputs: [embed], deploy: true}
+  teacher:
+    {inputs: [inputs.image], outputs: [embed], frozen: true, params: {name: vit_b16}}
+losses:
+  mse:
+    inputs: [student.embed, teacher.embed]
+    params: {weight: 1.0, teacher: dinov2_b14}
+metrics:
+  cos: {inputs: [student.embed, teacher.embed]}
+optimizer: {}
+objective: {metric: val/cos, goal: max}
+training: {max_steps: 1}
+"""
+
+
+def test_mse_must_use_the_statistics_of_its_own_teacher() -> None:
+    config = ExperimentConfig.model_validate(yaml.safe_load(MSE_CONFIG))
+    with pytest.raises(ValueError, match="mse.teacher is dinov2_b14"):
+        pipeline.check_mse_teacher(config)
+    with pytest.raises(ValueError, match="trial 1"):
+        names = ["dinov2_b14", "vit_b16"]
+        pipeline.check_mse_teacher(config, {"teacher.name": names})
+    pipeline.check_mse_teacher(config, {"mse.weight": [0.0]})  # off
+    pipeline.check_mse_teacher(config, {"mse.teacher": ["vit_b16"]})
+
+
+def test_command_rejects_a_mismatched_mse_teacher(
+    build: Build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = {"mse.weight": [1.0], "mse.teacher": ["resnet34"]}
+    monkeypatch.setitem(SWEEPS, "mismatch", Sweep(rows))
+    with pytest.raises(ValueError, match="mse.teacher is resnet34"):
+        build(lambda: pipeline.main(["classification", "--sweep", "mismatch"]))
 
 
 def test_drop_unused_rejects_an_unknown_address() -> None:

@@ -27,6 +27,32 @@ def for_sweep(config: ExperimentConfig, name: str, sweep: Sweep) -> ExperimentCo
     return ExperimentConfig.model_validate(raw)
 
 
+def expand(
+    config: ExperimentConfig, rows: HyperparameterTable | None
+) -> list[ExperimentConfig]:
+    """The config of each trial, before seeds."""
+    if rows is None:
+        return [config]
+    return [config.with_values(row) for row in HyperParameters(rows)]
+
+
+def check_mse_teacher(
+    config: ExperimentConfig, rows: HyperparameterTable | None = None
+) -> None:
+    """Raises if mse would standardise one teacher's embedding with another's
+    statistics: teachers can share an embed size, so nothing else would fail."""
+    for index, trial in enumerate(expand(config, rows)):
+        mse = trial.losses.get("mse")
+        if mse is None or mse.weight == 0:
+            continue
+        statistics, teacher = mse.params["teacher"], trial.models["teacher"]
+        if statistics != teacher.params["name"]:
+            raise ValueError(
+                f"trial {index}: mse.teacher is {statistics}, but teacher.name is "
+                f"{teacher.params['name']}"
+            )
+
+
 def drop_unused(
     config: ExperimentConfig, rows: HyperparameterTable | None = None
 ) -> ExperimentConfig:
@@ -36,16 +62,11 @@ def drop_unused(
     file list everything (F-03 would replace it). It is per sweep, not per row,
     because the builder takes one set of models for all rows. Losses stay: the
     builder already leaves out those with weight 0."""
-    trials = (
-        [config]
-        if rows is None
-        else [config.with_values(row) for row in HyperParameters(rows)]
-    )
     reads = [
         *config.deployed_nodes,
         *(
             value
-            for trial in trials
+            for trial in expand(config, rows)
             for loss in trial.losses.values()
             if loss.weight > 0
             for value in loss.inputs
@@ -82,6 +103,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.sweep is not None:
         sweep = SWEEPS[args.sweep]
         config, rows = for_sweep(config, args.sweep, sweep), sweep.rows
+    check_mse_teacher(config, rows)
     split = make_split(  # 10 named classes, and 40 more merged into "other"
         "tiny-imagenet",
         keep=[f"{i:03d}" for i in range(10)],

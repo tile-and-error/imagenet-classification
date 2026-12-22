@@ -15,7 +15,7 @@ class Sweep:
     objective: str | None = None  # a val/ metric, if not the YAML's
 
 
-# E1's best setting: update both, and kd.T and kd.class_weighted in the YAML
+# E1's best weights, used by E2-E4. Its best kd.T and kd.class_weighted go in the YAML
 BEST_CE, BEST_KD = 0.1, 0.9
 
 SWEEPS = {
@@ -56,8 +56,13 @@ SWEEPS = {
         },
         objective="val/probe_bal_acc",
     ),
-    # Which teacher is best, with the YAML's student and loss?
-    "e4_teachers": Sweep({"teacher.name": list(TEACHERS)}),
+    # Which teacher is best, with E1's best KD?
+    "e4_teachers": Sweep(
+        cartesian(
+            {"ce.weight": [BEST_CE], "kd.weight": [BEST_KD]},
+            {"teacher.name": list(TEACHERS)},
+        )
+    ),
     # Every loss and student once: baseline, KD, class-weighted KD, DKD, DIST, cos,
     # MSE, cos with a ViT student
     "smoke": Sweep(
