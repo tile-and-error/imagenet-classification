@@ -33,7 +33,7 @@ Change: do not build frozen nodes that no active loss, metric or other needed no
 Saves: one YAML file per teacher set-up.
 Risk: medium. Changes which nodes appear in a run's graph and checkpoints.
 Review note (T-07): A metric that reads the teacher keeps it running. Building fewer models changes the random stream, so initial student weights must stay equal for a seed. Would replace `drop_unused` in the pipeline's `run.py` if it works per row.
-Amendment (T-05 review), NOT approved, ask before T-16: keep only deployed nodes and what active losses need, frozen or not, and drop metrics on skipped nodes, never the objective's. As approved, `embed_cos` keeps the teacher running in a label-only row, and `drop_unused` cannot be deleted.
+Amendment (T-05 review), DECLINED by the user on 2026-12-22, who kept F-03 as approved: keep only deployed nodes and what active losses need, frozen or not, and drop metrics on skipped nodes, never the objective's. As approved, `embed_cos` keeps the teacher running in a label-only row, and `drop_unused` cannot be deleted.
 
 ## F-04 A recipe stage for compression
 Status: proposed
@@ -79,7 +79,7 @@ Saves: signal handling in every experiment, and lost GPU time.
 Risk: low. Must run after other callbacks. Files are large (192 MB in the smoke run, 102 MB of it the frozen teacher).
 
 ## F-09 Resume a whole sweep
-Status: proposed
+Status: proposed (user, 2026-12-22: not yet)
 Problem: `resume` takes one trial and `build` always starts a new folder (builder.py:74), so a killed sweep restarts from row 0.
 Change: `ExperimentBuilder.build(..., resume_dir=Path(...))` skips completed trials, resumes partial ones and runs the rest.
 Saves: per-experiment bookkeeping; replaces `skip_if_completed`.
@@ -149,15 +149,22 @@ Saves: custom evaluation loops.
 Risk: low.
 
 ## F-19 Restore RNG state with a completed fit
-Status: proposed
+Status: proposed (user, 2026-12-22: not yet; ask again before phase 2)
 Problem: `FitStage.restore` loads only `last["graph"]`, so a later fit in a resumed trial starts from different random state (data order, dropout) than in an uninterrupted one. From the T-12 review, by reading.
 Change: `restore` also calls `set_rng_state(last["rng"], ctx.trainer.device)`. No YAML change.
 Saves: no experiment code; makes a multi-fit resume exact. Needed before phase 2.
 Risk: low. Affects only resumed trials with a completed fit. Needs a two-fit resume test.
 
 ## F-20 Finish the benchmark stage after F-17
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: from T-23. `BenchmarkStage` deep-copies the model itself (stages.py:179), which still fails on a student pruned just before. Device and dtype are only logged, so a run folder does not say what its costs were measured on. A recipe cannot pass `batch_sizes` or `weight_bits`.
 Change: drop the stage's copy, since `inference_cost` makes its own; write one message event with device and dtype; accept optional `batch_sizes` and `weight_bits` on the benchmark step.
 Saves: a custom benchmark script for quantised and pruned students.
 Risk: low. The new YAML fields are optional.
+
+## F-21 Finite DIST gradient at uniform predictions
+Status: approved (user, 2026-12-22)
+Problem: from T-08 (S-01). torchvision zero-initialises the ViT head, so `vit_ti` starts with uniform predictions, and `pearson` (lwfm/techniques/distillation.py) divides by |a||b| + 1e-8 with |a| = 0. The first gradient norm is 4.4e7 (resnet18: 17), and training with SGD on random data was NaN by step 4.
+Change: clamp each norm in `pearson`, e.g. `clamp_min(1e-4)`; the value needs testing. YAML unchanged.
+Saves: a special ViT head initialisation in `experiments/`.
+Risk: low to medium. Changes DIST slightly when predictions are near uniform. Needs a known-value test.
