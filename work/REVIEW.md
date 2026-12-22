@@ -27,3 +27,5 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-20 | T-23 | `test_benchmark_stage.py` | the full suite went from about 47 to 95 s, partly from the full batch-size search in tests; pass small `batch_sizes` | T-31 |
 | R-21 | T-32 | `tests/unit/test_distillation.py:97,119` | assert the known uniform gradient 10T / sqrt(B) instead of `1 < ratio < 300`, and add a floored value for `gamma` | next change to that file |
 | R-22 | T-32 | `distillation.py:101,109` and `RESEARCH_kd-logit.md` KDL-05 | say that DIST departs from the paper for near-constant predictions, and that no single fixed floor suits 11 and 1000 classes | next change to those files |
+| R-23 | T-31 | `report/trials.py` `_settings` | nulls stay in `recipe.stages`, so trials with a benchmark step from before and after T-31 would not group | no such runs exist; merge T-31 before J-01 |
+| R-24 | T-31 | `report/` device column | it comes from the manifest, so it names the GPU even for a CPU run; read `benchmark/measured_on` | T-20 |

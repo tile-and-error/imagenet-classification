@@ -34,7 +34,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-28 | 0 | F-11 run manifest, used by the pipeline's `run.py` | dataset, split, batch size and commit are in every run folder | framework-developer | T-05, T-13 | todo |
 | T-29 | 1 | F-05 callbacks from the YAML | skip and log when the loss has weight 0; unknown loss is an error | framework-developer | T-27 | todo |
 | T-30 | 0 | Add a benchmark stage to the pipeline recipes | smoke and full recipes write `benchmark/<metric>` | experiment-developer | T-05, T-13 | doing (with T-14) |
-| T-31 | 0 | F-20 finish the benchmark stage | device and dtype in the run folder; works on a pruned student; optional `batch_sizes` and `weight_bits` in the YAML | framework-developer | T-23, F-20 | doing |
+| T-31 | 0 | F-20 finish the benchmark stage | device and dtype in the run folder; works on a pruned student; optional `batch_sizes` and `weight_bits` in the YAML | framework-developer | T-23, F-20 | review |
 | T-32 | 1 | F-21 finite DIST gradient, then remove the expected failure in the build test | `vit_ti` with DIST has a finite, ordinary gradient norm | framework-developer | F-21, T-08 | doing (fix merged; the expected failure in T-08's test is still to be removed) |
 | T-33 | 0 | A sweep row that sets a parameter of a model `drop_unused` removed should not stop the sweep | a KD-only sweep over students, setting `projector.in_dim`, runs | experiment-developer | T-14 | todo |
 
