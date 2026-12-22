@@ -11,7 +11,9 @@
 # vary teacher.name rather than adding an entry per teacher.
 schema_version: 1
 name: classification # a sweep's runs go to runs/classification_<sweep>/
-seeds: [0] # sweep: ranks settings only; confirm the best with [0, 1, 2]
+# One seed only ranks settings. To confirm the best, run it as a new sweep with all of
+# [0, 1, 2]: the report averages seeds within a sweep, never with the one that chose it
+seeds: [0]
 
 models:
   student: # make_student(*, name): normalise, then the net, trained from scratch
@@ -114,3 +116,4 @@ training:
 recipe:
   - fit: {train_split: train, val_split: val}
   - evaluate: {weights: fit.last, split: val} # test is kept for the final run
+  - benchmark: {weights: fit.last} # the student's cost, as benchmark/<metric>
