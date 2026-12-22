@@ -1,10 +1,12 @@
 """A split as an lwfm DataModule."""
 
+import random
 from pathlib import Path
 
 import torch
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
+from torch.utils.data.dataloader import _BaseDataLoaderIter
 from torchvision.io import ImageReadMode, decode_image
 from torchvision.transforms import v2
 
@@ -29,6 +31,23 @@ class ManifestDataset(Dataset):
             "targets": {"class": int(row["label"])},
             "meta": {"sample_id": row["sample_id"]},
         }
+
+
+class TrainLoader(DataLoader):
+    """Reseeds its generator from Python's `random` as each epoch starts. The trial
+    seeds that stream and last.pt restores it, so a resumed run sees the same batches;
+    models draw from torch's instead, so trials with one seed share an order whatever
+    they train. The generator also seeds the workers, and so the augmentation.
+
+    With workers=0, augmentation shares torch's global stream with the model: another
+    model gets other crops and, if it has dropout, so may a mid-epoch resume.
+    """
+
+    generator: torch.Generator
+
+    def __iter__(self) -> _BaseDataLoaderIter:
+        self.generator.manual_seed(random.getrandbits(63))
+        return super().__iter__()
 
 
 class ImageData(DataModule):
@@ -75,7 +94,8 @@ class ImageData(DataModule):
 
     def loader(self, split: str, *, train: bool = False) -> DataLoader:
         spec = self.spec
-        return DataLoader(
+        # Only training may draw from `random`: a resumed run skips past validations
+        return (TrainLoader if train else DataLoader)(
             ManifestDataset(
                 spec.root,
                 self.rows[split],
@@ -84,8 +104,7 @@ class ImageData(DataModule):
             batch_size=self.batch_size if train else self.eval_batch_size,
             shuffle=train,
             drop_last=train,
-            # The trial's seed, so each seed also shuffles differently
-            generator=torch.Generator().manual_seed(torch.initial_seed()),
+            generator=torch.Generator(),  # private: leaves the global stream alone
             num_workers=self.workers,
             pin_memory=torch.cuda.is_available(),
         )
