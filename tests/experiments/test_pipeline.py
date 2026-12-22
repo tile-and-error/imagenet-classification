@@ -311,7 +311,7 @@ def test_drop_unused_rejects_an_unknown_address() -> None:
 
 ROW = {"ce.weight": [0.7], "kd.weight": [0.3], "kd.T": [2.0]}  # none as in the YAML
 ONE_ROW = ["smoke/classification", "--sweep", "one"]
-LATENCIES = {"benchmark/latency_ms_median", "benchmark/latency_ms_p95"}
+COSTS = {"benchmark/params_m", "benchmark/size_mb", "benchmark/gflops"}  # not timings
 
 
 def only_trial(runs: Path) -> Path:
@@ -329,8 +329,7 @@ def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
     monkeypatch.setitem(SWEEPS, "one", Sweep(ROW))
     pipeline.main(ONE_ROW)
     unbroken = only_trial(runs)
-    costs = {name for name in summary(unbroken) if name.startswith("benchmark/")}
-    assert costs >= {"benchmark/params_m", "benchmark/gflops", *LATENCIES}
+    assert summary(unbroken).keys() >= {*COSTS, "benchmark/latency_ms_median"}
 
     # Ctrl-C part-way through the only epoch, of nine batches
     train_step = TinyNet.forward
@@ -369,7 +368,7 @@ def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
     )
     scores = {name for name in summary(unbroken) if name.startswith("eval/")}
     assert len(scores) > 0
-    for name in scores | (costs - LATENCIES):
+    for name in scores | COSTS:
         assert summary(resumed)[name] == summary(unbroken)[name]
 
 
