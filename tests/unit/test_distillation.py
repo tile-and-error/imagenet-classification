@@ -1,3 +1,4 @@
+import math
 from collections.abc import Callable
 
 import pytest
@@ -46,6 +47,35 @@ def test_weighted_kd_weights_each_sample_by_its_class() -> None:
 def test_weighted_kd_needs_the_labels() -> None:
     with pytest.raises(ValueError, match="labels"):
         KD(weight=torch.ones(5))(Z_S, Z_T)
+
+
+# Two samples, T = 1. Row 0 (class 0): p_s = (1/2, 1/4, 1/4), p_t = (1/4, 1/2, 1/4).
+# Row 1 (class 1): p_s = (1/4, 1/2, 1/4), p_t = (1/4, 1/4, 1/2).
+P_S = torch.tensor([[0.5, 0.25, 0.25], [0.25, 0.5, 0.25]])
+P_T = torch.tensor([[0.25, 0.5, 0.25], [0.25, 0.25, 0.5]])
+# Both samples: KL((1/4, 3/4) || (1/2, 1/2))
+TCKD = 0.25 * math.log(1 / 2) + 0.75 * math.log(3 / 2)
+# Both samples: KL((2/3, 1/3) || (1/2, 1/2))
+NCKD = 2 / 3 * math.log(4 / 3) + 1 / 3 * math.log(2 / 3)
+
+
+def test_dkd_has_a_known_value() -> None:
+    loss = DKD(alpha=1.0, beta=2.0)(P_S.log(), P_T.log(), torch.tensor([0, 1]))
+    assert loss.item() == pytest.approx(TCKD + 2 * NCKD, rel=1e-5)
+
+
+def test_weighted_dkd_has_a_known_value() -> None:
+    # Sample 1's teacher agrees with its student, so its KL is 0: with weights 1 and
+    # 3, the loss is (1 * KL_0 + 3 * 0) / (1 + 3)
+    teacher = torch.stack([P_T[0], P_S[1]]).log()
+    dkd = DKD(alpha=1.0, beta=2.0, weight=torch.tensor([1.0, 3.0, 5.0]))
+    loss = dkd(P_S.log(), teacher, torch.tensor([0, 1]))
+    assert loss.item() == pytest.approx((TCKD + 2 * NCKD) / 4, rel=1e-5)
+
+
+def test_weighted_dkd_with_equal_weights_is_plain_dkd() -> None:
+    weighted = DKD(T=2.0, weight=torch.full((5,), 3.0))(Z_S, Z_T, Y)
+    torch.testing.assert_close(weighted, DKD(T=2.0)(Z_S, Z_T, Y))
 
 
 @pytest.mark.parametrize("loss_class", [DKD, DIST])
