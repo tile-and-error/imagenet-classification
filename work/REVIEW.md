@@ -33,3 +33,5 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-26 | T-10 | `report/trials.py`, `same_student` | add the recorded dtype, so that a precision change is not pooled with the dense student | T-20, after T-31 |
 | R-27 | T-31 | `tests/unit/test_experiment.py:23` | no test runs `default_recipe()` to the end; derive `QUICK_RECIPE` from it | T-15 |
 | R-28 | T-31 | `full_kd_example.yaml:198-205`, `stages.py:180`, `benchmarks.py:70` | say how to recover from a wrong `weight_bits` name; name the default batch sizes; an empty list also drops `peak_mem_mb_best` | T-15 |
+| R-29 | T-14 | `tests/experiments/test_pipeline.py` | submit tests each start a Python that imports torch; test bad arguments on `parse_args` directly, and keep one through `submit.sh` | T-33 |
+| R-30 | T-14 | `run.py`, `--resume` help | remove the note on R-05 once T-15 has fixed it | after T-15 |

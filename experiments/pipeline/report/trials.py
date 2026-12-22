@@ -3,6 +3,7 @@
     run, path, name, seed, epochs, smoke, device, finished
     missing_parent      the run it was resumed from, if that folder is not there
     config              the settings as text: equal for trials that differ only by seed
+    student             likewise, but only settings that may change the deployed model
     <entry>.<param>     settings, by the addresses sweeps use: kd.weight, optimizer.lr
     eval/<split>/<m>    final quality metrics
     benchmark/<m>       cost metrics, if the run measured any
@@ -21,6 +22,9 @@ from lwfm.results.sinks import flatten
 
 type Setting = str | int | float | bool
 type Json = Setting | None | list[Json] | dict[str, Json]
+
+# Benchmark metrics that are counted, not timed: the same on every device and repeat
+EXACT_COSTS = ("params_m", "size_mb", "gflops")
 
 
 def load_trials(root: Path) -> pd.DataFrame:
@@ -49,6 +53,13 @@ def varying_settings(trials: pd.DataFrame) -> list[str]:
     known = trials[trials["seed"].notna()]  # older runs did not record settings
     settings = [column for column in trials if "." in column]
     return [s for s in settings if sum(~known.duplicated(s)) > 1]
+
+
+def same_student(trials: pd.DataFrame) -> list[str]:
+    """The columns on which trials of the same student agree."""
+    # The costs catch what settings do not record, e.g. another image size
+    exact = [f"benchmark/{metric}" for metric in EXACT_COSTS]
+    return ["device", "student", *[column for column in exact if column in trials]]
 
 
 def history(run_dir: Path) -> pd.DataFrame:
@@ -87,14 +98,13 @@ def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
         "device": environment["cuda_device"] or environment["platform"],
         "finished": json.loads((run_dir / "status.json").read_text())["updated_utc"],
         "config": run,  # unknown for older runs, so they are never averaged
+        "student": run,
     }
     record_file = run_dir / "experiment.json"
     if record_file.exists():
         record = json.loads(record_file.read_text())
         name, training = record["config"]["name"], record["config"]["training"]
         settings = _settings(record["config"])
-        # YAML may hold 1 in one file and 1.0 in another
-        key = json.loads(json.dumps(settings), parse_int=float)
         if training["max_steps"] is None:  # completed, so it trained for all of them
             epochs = training["max_epochs"]
         elif len(missing) > 0:
@@ -105,7 +115,8 @@ def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
             "name": name,
             "seed": record["seed"],
             "epochs": epochs,
-            "config": f"{name} {json.dumps(key, sort_keys=True)}",
+            "config": f"{name} {_key(settings)}",
+            "student": _key(_settings(_student_config(record["config"]))),
             **settings,
         }
     # The root may be a <time> folder or a trial, below the folder that says smoke
@@ -113,6 +124,30 @@ def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
     row["smoke"] = "smoke" in f"{folders} {run} {row['name']}"
     # In order, so the last value of each name is kept
     return row | dict(zip(scalars["name"], scalars["value"], strict=True))
+
+
+def _key(settings: dict[str, Setting]) -> str:
+    # YAML may hold 1 in one file and 1.0 in another
+    same_type = json.loads(json.dumps(settings), parse_int=float)
+    return json.dumps(same_type, sort_keys=True)
+
+
+def _student_config(config: dict[str, Json]) -> dict[str, Json]:
+    """The config without what is known not to change the deployed model, so that a new
+    way to compress it separates trials by default."""
+    models = config["models"]
+    assert isinstance(models, dict)
+    kept: dict[str, Json] = {}
+    for name, model in models.items():
+        if isinstance(model, dict) and model["deploy"]:
+            kept[name] = model
+            source = model.get("ema_of")  # an average has its source's architecture
+            if isinstance(source, str):
+                kept[source] = models[source]
+    ignored = {"losses", "metrics", "optimizer", "scheduler", "objective", "training"}
+    rest = {section: v for section, v in config.items() if section not in ignored}
+    rest["models"] = kept
+    return rest
 
 
 def _settings(config: dict[str, Json]) -> dict[str, Setting]:

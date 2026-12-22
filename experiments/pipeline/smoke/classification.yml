@@ -1,6 +1,7 @@
 # Smoke test: ../classification.yml cut to one epoch per trial, on the real data and
 # teacher. It shows that a job works from start to finish; its scores mean nothing.
 #     python -m experiments.pipeline.run smoke/classification --sweep smoke
+#     bash experiments/pipeline/submit.sh smoke/classification --sweep smoke  # cluster
 # Any other sweep runs on it too. Only the name, scheduler and training differ from the
 # full file, which explains each option; a test keeps the rest the same.
 schema_version: 1
@@ -105,3 +106,4 @@ training:
 recipe:
   - fit: {train_split: train, val_split: val}
   - evaluate: {weights: fit.last, split: val}
+  - benchmark: {weights: fit.last}

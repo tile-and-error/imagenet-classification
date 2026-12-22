@@ -209,8 +209,10 @@ def test_report_leaves_smoke_runs_out_unless_asked(runs: Path, tmp_path: Path) -
     index = build_report(runs, tmp_path / "reports/e1")
     assert sorted(path.name for path in index.parent.iterdir()) == [
         "index.html",
+        "quality_vs_cost_params_m.png",
         "results_e1.csv",
         "training_curves.png",
+        "written_files.txt",
     ]
     page = index.read_text()
     assert "Seeds per configuration: 1 to 2. Epochs: 2." in page
