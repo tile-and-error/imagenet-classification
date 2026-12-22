@@ -17,7 +17,7 @@
 <span><code class="t">torch</code> PyTorch &nbsp; <code class="l">lwfm</code> ours</span></header>
 <h1>20. Resuming a run</h1>
 
-<p class="lead">A cluster job can hit its time limit or crash. <code class="l">ModelCheckpoint</code> still writes <code>last.pt</code> when that happens (slide 17), and <code>fit(..., resume_from=...)</code> carries on from it exactly where training stopped, even part-way through an epoch.</p>
+<p class="lead">A cluster job can hit its time limit or crash. <code class="l">ModelCheckpoint</code> writes <code>last.pt</code> after each validation, and again on a crash or Ctrl-C (slide 17). <code>fit(..., resume_from=...)</code> carries on exactly from where it was saved, even part-way through an epoch. A job killed outright (<code>SIGKILL</code>, a Slurm time limit, a node failure) loses only the training since its last validation.</p>
 <pre class="code"><code class="language-python">seed_everything(1)                                         # any seed: last.pt restores the weights and generators
 student = make_student()                                   # fresh objects, built as before
 resumed_dir = run_dir.parent / &quot;demo_run_resumed&quot;          # a new directory for the new run's records

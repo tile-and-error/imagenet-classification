@@ -3,6 +3,9 @@ exactly as if it had never stopped. The runs here draw on every source of
 randomness a real one does (a shuffled loader, dropout, a shuffled val loader), and
 use momentum and a per-step scheduler, so a resume that drops any of them shows."""
 
+import multiprocessing
+import os
+import signal
 from pathlib import Path
 
 import pytest
@@ -60,13 +63,16 @@ def dropout_classifier(seed: int) -> nn.Sequential:
 
 
 class CrashAt(Callback):
-    """Raises right after optimizer step `step` (never, if None)."""
+    """Raises right after optimizer step `step` (never, if None). With `kill`, sends
+    the process SIGKILL instead, so nothing gets to clean up."""
 
-    def __init__(self, step: int | None):
-        self.step = step
+    def __init__(self, step: int | None, kill: bool = False):
+        self.step, self.kill = step, kill
 
     def on_step_end(self, state: TrainingState, output: StepOutput) -> None:
         if state.global_step == self.step:
+            if self.kill:
+                os.kill(os.getpid(), signal.SIGKILL)
             raise RuntimeError("simulated crash")
 
 
@@ -78,6 +84,8 @@ def fit(
     crash_at: int | None = None,
     resume: bool = False,
     limit: int | None = None,
+    kill: bool = False,
+    validate: bool = True,
 ) -> tuple[ExecutionGraph, TrainingResult]:
     """One run, saving last.pt in `run_dir`; with `resume`, carries on from it."""
     _, graph, loss, _ = setup(seed=seed, module=dropout_classifier(seed))
@@ -93,13 +101,17 @@ def fit(
         shuffled_loader(),
         loss,
         optimizer,
-        val_loader=shuffled_loader(),
-        metrics=accuracy(),
+        val_loader=shuffled_loader() if validate else None,
+        metrics=accuracy() if validate else (),
         scheduler=StepLR(optimizer, step_size=1, gamma=0.9),
         scheduler_interval="step",
         callbacks=[
-            CrashAt(crash_at),
-            ModelCheckpoint(run_dir, node="student", monitored_metric="top1"),
+            CrashAt(crash_at, kill),
+            ModelCheckpoint(
+                run_dir,
+                node="student",
+                monitored_metric="top1" if validate else None,
+            ),
         ],
         resume_from=run_dir / "checkpoints/last.pt" if resume else None,
     )
@@ -142,6 +154,34 @@ def test_a_run_resumed_after_a_crash_ends_as_if_it_never_crashed(
         fit(tmp_path / "split", total_steps, crash_at=5)  # step 5: mid epoch 2
     resumed, _ = fit(tmp_path / "split", total_steps, seed=1, crash_at=5, resume=True)
     assert_same_weights(resumed, whole)
+
+
+@pytest.mark.parametrize(
+    ("validate", "kill_at", "saved_at"),
+    [(True, 5, 4), (True, 7, 6), (False, 5, 4)],
+    ids=["validated_at_epoch_end", "validated_mid_epoch", "no_validation"],
+)
+def test_a_run_resumed_after_sigkill_ends_as_if_it_was_never_killed(
+    tmp_path: Path, validate: bool, kill_at: int, saved_at: int
+) -> None:
+    total_steps = EPOCHS * BATCHES_PER_EPOCH
+    whole, whole_result = fit(tmp_path / "whole", total_steps, validate=validate)
+    job = multiprocessing.get_context("spawn").Process(
+        target=fit,
+        args=(tmp_path / "split", total_steps),
+        kwargs={"crash_at": kill_at, "kill": True, "validate": validate},
+    )
+    job.start()
+    job.join()
+    assert job.exitcode == -signal.SIGKILL
+    last = torch.load(tmp_path / "split/checkpoints/last.pt", weights_only=True)
+    assert last["global_step"] == saved_at
+
+    resumed, result = fit(
+        tmp_path / "split", total_steps, seed=1, resume=True, validate=validate
+    )
+    assert_same_weights(resumed, whole)
+    assert result.epochs_completed == whole_result.epochs_completed == EPOCHS
 
 
 def test_a_run_with_limited_epochs_resumes_exactly(tmp_path: Path) -> None:
@@ -209,6 +249,35 @@ def test_callbacks_carry_on_from_their_saved_state(tmp_path: Path) -> None:
     assert (settings.name, settings.step) == ("trainer/settings", 2)
     assert isinstance(settings.value, dict)
     assert settings.value["resumed_from"] == str(tmp_path / "checkpoints/last.pt")
+
+
+def test_last_holds_the_updated_state_of_callbacks_listed_after_it(
+    tmp_path: Path,
+) -> None:
+    saved = {}
+
+    class ReadLast(Callback):
+        def on_epoch_start(self, state: TrainingState) -> None:
+            if state.epoch == 1:
+                path = tmp_path / "checkpoints/last.pt"
+                saved.update(torch.load(path, weights_only=True)["callbacks"])
+
+    _, graph, loss, optimizer = setup()
+    Trainer(device="cpu", max_epochs=2).fit(
+        graph,
+        batches(2),
+        loss,
+        optimizer,
+        val_loader=batches(1),
+        metrics=constant_metric(),
+        callbacks=[
+            ModelCheckpoint(tmp_path, node="student"),
+            EarlyStopping("const"),
+            ReadLast(),
+        ],
+    )
+    # As updated by the first validation, not as it was before it
+    assert saved["EarlyStopping"] == {"best": 1.0, "validations_without_improvement": 0}
 
 
 # --- mismatches fail before training --------------------------------------------
