@@ -5,7 +5,8 @@ Levels: `build` (pytest, random tensors), `local` (a few steps), `cluster` (one 
 | Task | Teacher(s) | Student | Loss | Compression | Config | Level passed |
 |---|---|---|---|---|---|---|
 | classification | resnet50 | resnet18 | CE + KD | none | `experiments/kd/smoke.yml` | cluster, 2026-12-22 |
-| classification | resnet50, resnet34, vit_b16, vit_b16_swag, dinov2_b14 (stand-in) | resnet18, vit_ti | each of KD, class-weighted KD, DKD, DIST, cos, MSE | none | `tests/experiments/test_build_combinations.py` | build, 2026-12-22 (vit_ti + DIST: wiring only) |
+| classification | resnet50, resnet34, vit_b16, vit_b16_swag, dinov2_b14 (stand-in) | resnet18, vit_ti | each of KD, MSE | none | `tests/experiments/test_build_combinations.py` | build, 2026-12-22 |
+| classification | resnet50 for resnet18, vit_b16 for vit_ti | resnet18, vit_ti | each of class-weighted KD, DKD, DIST, cos | none | same file | build, 2026-12-22 |
 | classification | none | resnet18, vit_ti | each of CE, probe_ce | none | same file | build, 2026-12-22 |
 
 # Open failures
