@@ -126,6 +126,7 @@ class FitStage(Stage):
             weights_only=True,
         )
         ctx.execution_graph.load_state_dict(last["graph"])
+        ctx.execution_graph.to(ctx.trainer.device)
 
     @property
     def _dir(self) -> str:

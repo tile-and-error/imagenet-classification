@@ -124,7 +124,12 @@ def run(trial: Trial, crash: Crash) -> Run:
     return Run(trial, [])
 
 
-def start(root: Path, crash: Crash = None, rows: HyperParameters | None = None) -> Run:
+def start(
+    root: Path,
+    crash: Crash = None,
+    rows: HyperParameters | None = None,
+    device: str = "cpu",
+) -> Run:
     experiment = ExperimentBuilder.build(
         config(),
         rows,
@@ -133,13 +138,16 @@ def start(root: Path, crash: Crash = None, rows: HyperParameters | None = None) 
         loss_factories=LOSSES,
         metric_factories=METRICS,
         optimizer_factory=SGD,
+        device=device,
         sinks=["local"],
         output_root=root,
     )
     return run(next(experiment), crash)
 
 
-def resumed(trial_dir: Path, root: Path, crash: Crash = None) -> Trial:
+def resumed(
+    trial_dir: Path, root: Path, crash: Crash = None, device: str = "cpu"
+) -> Trial:
     return ExperimentBuilder.resume(
         trial_dir,
         data_module=TinyData(crash),
@@ -147,6 +155,7 @@ def resumed(trial_dir: Path, root: Path, crash: Crash = None) -> Trial:
         loss_factories=LOSSES,
         metric_factories=METRICS,
         optimizer_factory=SGD,
+        device=device,
         sinks=["local"],
         output_root=root,
     )
@@ -231,6 +240,20 @@ def test_a_completed_fit_is_not_run_again(
     )
     # Its folder holds the checkpoints too, so it can be resumed in turn
     assert (carried_on.output_dir / "checkpoints/fit/student/last.pt").exists()
+
+
+def test_a_trial_resumes_after_its_fit_on_an_accelerator(tmp_path: Path) -> None:
+    accelerator = torch.accelerator.current_accelerator(check_available=True)
+    if accelerator is None:
+        pytest.skip("needs an accelerator")
+    device = accelerator.type
+    killed = start(tmp_path / "killed", crash="evaluate", device=device)
+
+    trial = resumed(killed.output_dir, tmp_path / "resumed", device=device)
+    [evaluated] = run(trial, None).results  # used to fail, with weights on the CPU
+    assert evaluated.measurements.keys() == {"val/top1"}
+    parameters = trial.context.execution_graph.parameters()
+    assert {parameter.device.type for parameter in parameters} == {device}
 
 
 def test_a_resumed_trial_can_itself_be_resumed(
