@@ -93,10 +93,17 @@ class DKD(nn.Module):
         return T**2 * (self.alpha * tckd + self.beta * nckd)
 
 
-def pearson(a: Tensor, b: Tensor, dim: int, eps: float = 1e-8) -> Tensor:
-    """Pearson correlation of a and b along `dim`."""
-    a, b = a - a.mean(dim, keepdim=True), b - b.mean(dim, keepdim=True)
-    return (a * b).sum(dim) / (a.norm(dim=dim) * b.norm(dim=dim) + eps)
+def pearson(p: Tensor, q: Tensor, dim: int, eps: float = 1e-8) -> Tensor:
+    """Pearson correlation of the probabilities p and q along `dim`, shrunk towards 0
+    where either is nearly constant."""
+    mean_p, mean_q = p.mean(dim), q.mean(dim)
+    a, b = p - mean_p.unsqueeze(dim), q - mean_q.unsqueeze(dim)
+    # The gradient grows as 1 / |a|, without limit as p becomes constant (e.g. a ViT's
+    # zero-initialised head). The floor is relative to the mean because probabilities
+    # scale as 1 / classes: a fixed one would also change ordinary values
+    norm_a = a.norm(dim=dim).clamp_min(0.1 * mean_p)
+    norm_b = b.norm(dim=dim).clamp_min(0.1 * mean_q)
+    return (a * b).sum(dim) / (norm_a * norm_b + eps)
 
 
 class DIST(nn.Module):
