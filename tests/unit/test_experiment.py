@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from functools import partial
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from lwfm.core.config import ExperimentConfig, default_recipe
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Experiment
 from lwfm.orchestration.hyperparameters import HyperParameters
+from lwfm.training.trainer import JsonValue
 from lwfm.util.hyperparameters import grid
 
 from conftest import EXPERIMENT_YAML, K, YamlValue
@@ -63,7 +64,10 @@ class Factories:
         return torch.optim.SGD(parameters, lr=lr)
 
     def build(
-        self, experiment: ExperimentConfig, rows: HyperParameters | None = None
+        self,
+        experiment: ExperimentConfig,
+        rows: HyperParameters | None = None,
+        manifest: Mapping[str, JsonValue] | None = None,
     ) -> Experiment:
         return ExperimentBuilder.build(
             experiment,
@@ -85,6 +89,7 @@ class Factories:
             scheduler_factory=torch.optim.lr_scheduler.CosineAnnealingLR,
             sinks=["local"],
             output_root=self.output_root,
+            manifest=manifest,
         )
 
     def made(self, name: str) -> list[dict[str, float]]:
@@ -130,6 +135,18 @@ def test_without_rows_the_config_runs_as_written(factories: Factories) -> None:
     with next(experiment) as trial:
         assert trial.context.config == config()
     assert next(experiment, None) is None
+
+
+def test_manifest_fields_are_recorded_for_every_trial(factories: Factories) -> None:
+    fields: dict[str, JsonValue] = {"git_commit": None, "data": {"batch_size": 4}}
+    rows = HyperParameters({"student.hidden": [2, 8]})
+
+    for trial in factories.build(config(), rows, fields):
+        with trial:
+            path = trial.context.output_dir / "manifest.json"
+            manifest = json.loads(path.read_text())
+        assert manifest.pop("environment").keys() >= {"torch", "cuda_device"}
+        assert manifest == fields
 
 
 def test_trials_are_built_lazily(factories: Factories) -> None:

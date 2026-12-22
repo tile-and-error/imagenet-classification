@@ -3,6 +3,7 @@ a new folder, must end as if it had never stopped. Each trial here is a whole ti
 experiment (fit, then evaluate) writing its folder under tmp_path. A killed job is
 simulated by data that fails part-way."""
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -20,6 +21,7 @@ from lwfm.orchestration.experiment import Trial
 from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.runcontext import RunRecord
 from lwfm.orchestration.stages import StageResult
+from lwfm.training.trainer import JsonValue
 
 from conftest import EXPERIMENT_YAML, Crash, K, TinyData, assert_same_weights
 
@@ -107,7 +109,11 @@ def start(
 
 
 def resumed(
-    trial_dir: Path, root: Path, crash: Crash = None, device: str = "cpu"
+    trial_dir: Path,
+    root: Path,
+    crash: Crash = None,
+    device: str = "cpu",
+    manifest: Mapping[str, JsonValue] | None = None,
 ) -> Trial:
     return ExperimentBuilder.resume(
         trial_dir,
@@ -119,6 +125,7 @@ def resumed(
         device=device,
         sinks=["local"],
         output_root=root,
+        manifest=manifest,
     )
 
 
@@ -237,6 +244,17 @@ def test_a_trial_resumes_with_the_row_it_ran(tmp_path: Path) -> None:
     with resumed(killed.output_dir, tmp_path / "resumed") as trial:
         assert trial.context.config.optimizer.params["lr"] == 0.05
         assert trial.context.seed == 0
+
+
+def test_manifest_fields_are_recorded_for_a_resumed_trial(
+    killed_in_fit: Run, tmp_path: Path
+) -> None:
+    fields: dict[str, JsonValue] = {"dataset": "tiny"}
+    trial_dir = killed_in_fit.output_dir
+
+    with resumed(trial_dir, tmp_path / "resumed", manifest=fields) as trial:
+        path = trial.context.output_dir / "manifest.json"
+        assert json.loads(path.read_text())["dataset"] == "tiny"
 
 
 # --- refused --------------------------------------------------------------------

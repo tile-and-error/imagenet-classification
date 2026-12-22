@@ -39,6 +39,12 @@ def test_manifest_and_running_status_are_written_on_creation(tmp_path: Path) -> 
     assert read_json(tmp_path / "run" / "status.json")["status"] == "running"
 
 
+def test_a_manifest_field_the_sink_writes_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="environment"):
+        LocalFileSink(tmp_path / "run", manifest_fields={"environment": "cluster"})
+    assert not (tmp_path / "run").exists()
+
+
 def test_events_are_on_disk_before_close(tmp_path: Path) -> None:
     sink = LocalFileSink(tmp_path)
     sink.write(
