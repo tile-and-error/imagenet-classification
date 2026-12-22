@@ -1,8 +1,11 @@
+from collections.abc import Callable
+
 import pytest
 import torch
 import torch.nn.functional as F
+from torch import Tensor
 
-from lwfm.core.losses import LossBinding, LossComposer
+from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.techniques.distillation import DIST, DKD, KD, EmbedCos, EmbedMSE
 
 generator = torch.Generator().manual_seed(0)
@@ -16,23 +19,23 @@ Y = torch.randint(0, 5, (8,), generator=generator)
     [lambda z: KD()(z, z), lambda z: DKD()(z, z, Y), lambda z: DIST()(z, z)],
     ids=["kd", "dkd", "dist"],
 )
-def test_identical_logits_give_zero_loss(loss):
+def test_identical_logits_give_zero_loss(loss: Callable[[Tensor], Tensor]) -> None:
     assert loss(Z_S).item() == pytest.approx(0.0, abs=1e-5)
 
 
-def test_kd_is_t_squared_times_the_kl_of_softened_outputs():
+def test_kd_is_t_squared_times_the_kl_of_softened_outputs() -> None:
     T = 4.0
     p_t = F.softmax(Z_T / T, 1)
     kl = (p_t * (p_t.log() - F.log_softmax(Z_S / T, 1))).sum(1).mean()
     assert KD(T)(Z_S, Z_T).item() == pytest.approx(T**2 * kl.item(), rel=1e-5)
 
 
-def test_weighted_kd_with_equal_weights_is_plain_kd():
+def test_weighted_kd_with_equal_weights_is_plain_kd() -> None:
     weighted = KD(weight=torch.ones(5))(Z_S, Z_T, Y)
     torch.testing.assert_close(weighted, KD()(Z_S, Z_T))
 
 
-def test_weighted_kd_weights_each_sample_by_its_class():
+def test_weighted_kd_weights_each_sample_by_its_class() -> None:
     # Only class 0's samples count when the other classes weigh 0
     weight = torch.tensor([1.0, 0, 0, 0, 0])
     labels = torch.tensor([0, 0, 1, 1, 1, 1, 1, 1])
@@ -40,13 +43,13 @@ def test_weighted_kd_weights_each_sample_by_its_class():
     torch.testing.assert_close(KD(weight=weight)(Z_S, Z_T, labels), only_class_0)
 
 
-def test_weighted_kd_needs_the_labels():
+def test_weighted_kd_needs_the_labels() -> None:
     with pytest.raises(ValueError, match="labels"):
         KD(weight=torch.ones(5))(Z_S, Z_T)
 
 
 @pytest.mark.parametrize("loss_class", [DKD, DIST])
-def test_the_two_terms_add_up(loss_class):
+def test_the_two_terms_add_up(loss_class: type[DKD] | type[DIST]) -> None:
     # DKD(alpha, beta) and DIST(beta, gamma) are weighted sums of two terms
     first, second = loss_class(1.0, 0.0), loss_class(0.0, 1.0)
     args = (Z_S, Z_T, Y) if loss_class is DKD else (Z_S, Z_T)
@@ -54,13 +57,13 @@ def test_the_two_terms_add_up(loss_class):
     torch.testing.assert_close(both, first(*args) + second(*args))
 
 
-def test_embed_cos_matches_direction_only():
+def test_embed_cos_matches_direction_only() -> None:
     h = torch.randn(4, 6, generator=generator)
     assert EmbedCos()(3 * h, h).item() == pytest.approx(0.0, abs=1e-6)  # any norm
     assert EmbedCos()(h, -h).item() == pytest.approx(2.0)  # opposite
 
 
-def test_embed_mse_standardises_the_teacher_embedding():
+def test_embed_mse_standardises_the_teacher_embedding() -> None:
     h_s, h_t = (
         torch.randn(4, 3, generator=generator),
         torch.randn(4, 3, generator=generator),
@@ -70,7 +73,7 @@ def test_embed_mse_standardises_the_teacher_embedding():
     torch.testing.assert_close(EmbedMSE(mean, std)(h_s, h_t), expected)
 
 
-def test_buffers_move_with_the_loss_composer():
+def test_buffers_move_with_the_loss_composer() -> None:
     # The class weights and statistics are buffers, so composer.to(device) moves them
     kd = KD(weight=torch.ones(5))
     mse = EmbedMSE(torch.zeros(3), torch.ones(3))

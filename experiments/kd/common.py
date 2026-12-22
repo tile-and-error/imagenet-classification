@@ -160,7 +160,7 @@ def show(ctx: Ctx, pattern: str, sort: str = "eval/val/bal_acc") -> pd.DataFrame
     df = pd.DataFrame(results(pattern, ctx.runs))
     if df.empty:
         return df
-    return df[[c for c in SHOWN if c in df]].sort_values(sort, ascending=False)
+    return df.filter(items=SHOWN).sort_values(by=sort, ascending=False)
 
 
 def logged(ctx: Ctx, run_name: str, name: str) -> list:
@@ -203,7 +203,7 @@ def stage(name: str, run_patterns: list[str]) -> Generator[Ctx]:
     split = make_split(
         DATASET, keep=NAMED, num_other=NUM_OTHER, train_fraction=0.7, exist_ok=True
     ).name
-    cpus = len(os.sched_affinity(0)) if hasattr(os, "sched_getaffinity") else 8
+    cpus = len(os.sched_getaffinity(0)) if sys.platform == "linux" else 8
     workers = 0 if mode == "smoke" else max(1, cpus - 1)
     data = SplitData(DATASET, split, workers=workers)
 
@@ -348,7 +348,7 @@ def summary(ctx: Ctx) -> None:
     if df.empty:
         note(ctx, "note", "no completed runs yet")
         return
-    df = df[~df["run"].str.startswith("teachers/")]  # training runs only
+    df = df.loc[~df["run"].str.startswith("teachers/")]  # training runs only
     parts = df["run"].str.split("/")  # <variant>/<experiment>/<student>/<stage>/<setup>
     df["teacher"], df["experiment"] = parts.str[0], parts.str[1]
     df["stage"] = parts.str[3]
@@ -366,7 +366,7 @@ def summary(ctx: Ctx) -> None:
         [m for m in metrics if m in df]
     ].agg(["mean", "std", "count"])
     table(ctx, "summary", out, "All runs (read the main stage for reported numbers)")
-    val_curves(ctx, df[df["stage"] == "main"])
+    val_curves(ctx, df.loc[df["stage"] == "main"])
 
 
 def val_curves(ctx: Ctx, main_runs: pd.DataFrame) -> None:
@@ -374,12 +374,13 @@ def val_curves(ctx: Ctx, main_runs: pd.DataFrame) -> None:
     on the MAIN budget, averaged over seeds."""
     for student in STUDENTS_TO_RUN:
         curves: dict[str, list[float]] = {}
-        setups = main_runs[main_runs["student"] == student]
-        for config, group in setups.groupby(["teacher", "experiment", "config"]):
+        setups = main_runs.loc[main_runs["student"] == student]
+        labels = setups["teacher"] + "/" + setups["experiment"] + "/" + setups["config"]
+        for label, group in setups.groupby(labels):
             per_seed = [logged(ctx, r, "eval/val/bal_acc") for r in group["run"]]
             n = min(map(len, per_seed))  # epochs every seed has logged
             mean = [sum(c[i] for c in per_seed) / len(per_seed) for i in range(n)]
-            curves["/".join(map(str, config))] = mean
+            curves[str(label)] = mean
         # Lines needs equal-length columns: cut every setup to the shortest
         n = min(map(len, curves.values()), default=0)
         if n:

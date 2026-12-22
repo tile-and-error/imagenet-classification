@@ -1,24 +1,37 @@
 import json
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 import torch
-from torch import nn
+from torch import Tensor, nn
+from torch.optim.lr_scheduler import LRScheduler, ReduceLROnPlateau
 from torchmetrics import SumMetric
 from torchmetrics.classification import MulticlassAccuracy
 
 from lwfm.core.graph import ExecutionGraph, GraphError, ModelNode
-from lwfm.core.losses import LossBinding, LossComposer
+from lwfm.core.types import Batch
 from lwfm.evaluation.metrics import CurveBinding, MetricBinding
+from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.results.curves import ConfusionMatrix
 from lwfm.results.router import OutputRouter
 from lwfm.results.sinks import LocalFileSink
-from lwfm.training import Callback, Trainer, TrainingResult, seed_everything
+from lwfm.training import (
+    Callback,
+    StepOutput,
+    Trainer,
+    TrainingResult,
+    TrainingState,
+    seed_everything,
+)
 from lwfm.training.callbacks import HOOKS
+from lwfm.training.state import SchedulerInterval, StopReason
 from lwfm.training.trainer import json_safe_values
 
 from conftest import (
     CE_READS,
     K,
+    ListSink,
     accuracy,
     batches,
     constant_metric,
@@ -30,10 +43,10 @@ from conftest import (
 class HookRecorder(Callback):
     """Records every hook call, in order."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.calls = []
 
-    def __getattribute__(self, name):
+    def __getattribute__(self, name: str):  # noqa: ANN204
         if name in HOOKS:
             return lambda state, *args: self.calls.append(name)
         return super().__getattribute__(name)
@@ -42,7 +55,7 @@ class HookRecorder(Callback):
 # --- training ------------------------------------------------------------------
 
 
-def test_overfits_one_batch():
+def test_overfits_one_batch() -> None:
     # PLAN-style sanity check: the loop must be able to drive the loss towards 0
     _, graph, loss, optimizer = setup(lr=0.5)
     one = batches(1) * 200
@@ -52,7 +65,7 @@ def test_overfits_one_batch():
     assert loss(one[0], graph(one[0]))[0].item() < 0.1 * first
 
 
-def test_matches_hand_written_loop_exactly():
+def test_matches_hand_written_loop_exactly() -> None:
     # The trainer adds bookkeeping, never different maths
     data = batches(6)
     node_a, graph_a, loss_a, opt_a = setup()
@@ -71,7 +84,7 @@ def test_matches_hand_written_loop_exactly():
         assert torch.equal(a, b)
 
 
-def test_counts_epochs_validates_each_epoch_and_logs(sink):
+def test_counts_epochs_validates_each_epoch_and_logs(sink: ListSink) -> None:
     _, graph, loss, optimizer = setup()
     result = Trainer(device="cpu", max_epochs=3, log_every_n_steps=5).fit(
         graph,
@@ -91,7 +104,7 @@ def test_counts_epochs_validates_each_epoch_and_logs(sink):
     assert sink.steps_of("eval/val/top1") == [5, 10, 15]
 
 
-def test_hooks_fire_in_order():
+def test_hooks_fire_in_order() -> None:
     _, graph, loss, optimizer = setup()
     recorder = HookRecorder()
     Trainer(device="cpu", max_epochs=1).fit(
@@ -120,7 +133,7 @@ def test_hooks_fire_in_order():
     ]
 
 
-def test_max_steps_on_an_epoch_boundary_counts_the_epoch():
+def test_max_steps_on_an_epoch_boundary_counts_the_epoch() -> None:
     # 10 steps over 5-batch epochs is exactly two full epochs
     _, graph, loss, optimizer = setup()
     recorder = HookRecorder()
@@ -131,7 +144,7 @@ def test_max_steps_on_an_epoch_boundary_counts_the_epoch():
     assert recorder.calls.count("on_epoch_end") == 2
 
 
-def test_stopping_mid_epoch_skips_the_epoch_but_still_validates(sink):
+def test_stopping_mid_epoch_skips_the_epoch_but_still_validates(sink: ListSink) -> None:
     _, graph, loss, optimizer = setup()
     result = Trainer(device="cpu", max_steps=7).fit(
         graph,
@@ -147,7 +160,7 @@ def test_stopping_mid_epoch_skips_the_epoch_but_still_validates(sink):
     assert sink.steps_of("train/epoch_seconds") == [5]  # the partial epoch isn't timed
 
 
-def test_val_every_n_steps_and_a_final_validation():
+def test_val_every_n_steps_and_a_final_validation() -> None:
     _, graph, loss, optimizer = setup()
     result = Trainer(device="cpu", max_epochs=1, val_every_n_steps=2).fit(
         graph, batches(5), loss, optimizer, val_loader=batches(1), metrics=accuracy()
@@ -155,7 +168,7 @@ def test_val_every_n_steps_and_a_final_validation():
     assert [step for step, _ in result.history] == [2, 4, 5]
 
 
-def confusion():
+def confusion() -> CurveBinding:
     return CurveBinding("confusion", ConfusionMatrix.from_scores, CE_READS)
 
 
@@ -165,8 +178,8 @@ def confusion():
     ids=["last_only", "every_2nd", "every"],
 )
 def test_curves_are_built_at_the_last_and_every_nth_validation(
-    sink, every, curve_steps
-):
+    sink: ListSink, every: int | None, curve_steps: list[int]
+) -> None:
     _, graph, loss, optimizer = setup()
     trainer = Trainer(
         device="cpu",
@@ -187,10 +200,14 @@ def test_curves_are_built_at_the_last_and_every_nth_validation(
     assert sink.steps_of("eval/val/top1") == [2, 4, 5]
     assert sink.steps_of("eval/val/confusion") == curve_steps
     tables = [event.value for event in sink.events if event.kind == "table"]
-    assert all(sum(map(sum, table.matrix)) == 8 for table in tables)  # all 2 * 4
+    for table in tables:
+        assert isinstance(table, ConfusionMatrix)
+        assert sum(map(sum, table.matrix)) == 8  # all 2 * 4
 
 
-def test_curves_arrive_when_the_last_step_is_validated_mid_epoch(sink):
+def test_curves_arrive_when_the_last_step_is_validated_mid_epoch(
+    sink: ListSink,
+) -> None:
     # Step 4 ends the only epoch, but is validated before the epoch is counted, so
     # the end isn't known yet: one curves-only pass follows
     _, graph, loss, optimizer = setup()
@@ -208,9 +225,11 @@ def test_curves_arrive_when_the_last_step_is_validated_mid_epoch(sink):
     assert sink.steps_of("eval/val/confusion") == [4]
 
 
-def test_a_run_a_callback_stops_still_ends_with_curves(sink):
+def test_a_run_a_callback_stops_still_ends_with_curves(sink: ListSink) -> None:
     class StopAtFirstValidation(Callback):
-        def on_validation_end(self, state, val_metrics):
+        def on_validation_end(
+            self, state: TrainingState, metrics: dict[str, float]
+        ) -> None:
             state.should_stop = True
 
     _, graph, loss, optimizer = setup()
@@ -230,7 +249,7 @@ def test_a_run_a_callback_stops_still_ends_with_curves(sink):
     assert sink.steps_of("eval/val/confusion") == [2]
 
 
-def test_limits_cap_every_epoch_and_every_validation():
+def test_limits_cap_every_epoch_and_every_validation() -> None:
     _, graph, loss, optimizer = setup()
     count = MetricBinding("n", SumMetric(), ["targets.one"])  # images seen
     trainer = Trainer(
@@ -243,7 +262,7 @@ def test_limits_cap_every_epoch_and_every_validation():
     assert [values["n"] for _, values in result.history] == [4.0, 4.0]  # 1 of 3
 
 
-def test_frozen_teacher_stays_in_eval_and_unchanged():
+def test_frozen_teacher_stays_in_eval_and_unchanged() -> None:
     node = student()
     teacher = ModelNode(
         "teacher",
@@ -262,7 +281,7 @@ def test_frozen_teacher_stays_in_eval_and_unchanged():
     before = [p.clone() for p in teacher.parameters()]
 
     class CheckModes(Callback):
-        def on_step_start(self, state, batch):
+        def on_step_start(self, state: TrainingState, batch: Batch) -> None:
             assert state.graph.nodes["student"].training
             assert not state.graph.nodes["teacher"].training
 
@@ -278,7 +297,7 @@ def test_frozen_teacher_stays_in_eval_and_unchanged():
         assert b.grad is None
 
 
-def test_lr_is_logged_per_param_group(sink):
+def test_lr_is_logged_per_param_group(sink: ListSink) -> None:
     node, graph, loss, _ = setup()
     weight, bias = node.parameters()
     optimizer = torch.optim.SGD(
@@ -296,7 +315,7 @@ def test_lr_is_logged_per_param_group(sink):
 # --- schedulers -----------------------------------------------------------------
 
 
-def test_scheduler_stepped_per_step():
+def test_scheduler_stepped_per_step() -> None:
     _, graph, loss, optimizer = setup()
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=10)
     Trainer(device="cpu", max_epochs=2).fit(
@@ -310,7 +329,7 @@ def test_scheduler_stepped_per_step():
     assert optimizer.param_groups[0]["lr"] == pytest.approx(0.0, abs=1e-12)
 
 
-def test_scheduler_stepped_per_epoch():
+def test_scheduler_stepped_per_epoch() -> None:
     _, graph, loss, optimizer = setup(lr=1.0)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5)
     Trainer(device="cpu", max_epochs=2).fit(
@@ -324,15 +343,58 @@ def test_scheduler_stepped_per_epoch():
     assert optimizer.param_groups[0]["lr"] == 0.25
 
 
-def test_plateau_scheduler_steps_from_a_callback():
+@pytest.mark.parametrize("interval", ["step", "epoch"])
+@pytest.mark.parametrize(
+    ("max_epochs", "max_steps", "accumulate"),
+    [(3, None, 1), (3, 6, 1), (None, 6, 1), (3, None, 3)],
+    ids=["epochs", "steps_first", "steps_only", "accumulating"],
+)
+def test_scheduler_steps_counts_the_steps_fit_takes(
+    interval: SchedulerInterval,
+    max_epochs: int | None,
+    max_steps: int | None,
+    accumulate: int,
+) -> None:
+    # With 4 batches per epoch: e.g. max_steps=6 ends part-way through epoch 2, and
+    # accumulating 3 batches makes 2 optimizer steps per epoch (3 batches, then 1)
+    trainer = Trainer(
+        device="cpu",
+        max_epochs=max_epochs,
+        max_steps=max_steps,
+        accumulate_grad_batches=accumulate,
+    )
+    _, graph, loss, optimizer = setup()
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
+    trainer.fit(
+        graph,
+        batches(4),
+        loss,
+        optimizer,
+        scheduler=scheduler,
+        scheduler_interval=interval,
+    )
+    assert trainer.scheduler_steps(4, interval) == scheduler.last_epoch  # steps taken
+
+
+def test_scheduler_steps_respects_the_batch_limit() -> None:
+    trainer = Trainer(device="cpu", max_epochs=3, limit_train_batches=2)
+    _, graph, loss, optimizer = setup()
+    result = trainer.fit(graph, batches(4), loss, optimizer)
+    assert trainer.scheduler_steps(4, "step") == result.global_step == 6
+    assert trainer.scheduler_steps(4, "epoch") == result.epochs_completed == 3
+
+
+def test_plateau_scheduler_steps_from_a_callback() -> None:
     # ReduceLROnPlateau needs a metric, so it is stepped from a callback rather than
     # by the trainer. The metric never changes, so with patience 0 every validation
     # after the first halves the learning rate.
     class Plateau(Callback):
-        def __init__(self, scheduler, monitored_metric):
+        def __init__(self, scheduler: ReduceLROnPlateau, monitored_metric: str):
             self.scheduler, self.monitored_metric = scheduler, monitored_metric
 
-        def on_validation_end(self, state, metrics):
+        def on_validation_end(
+            self, state: TrainingState, metrics: dict[str, float]
+        ) -> None:
             self.scheduler.step(metrics[self.monitored_metric])
 
     _, graph, loss, optimizer = setup(lr=1.0)
@@ -369,7 +431,11 @@ def test_plateau_scheduler_steps_from_a_callback():
         ),
     ],
 )
-def test_scheduler_misuse_fails_before_training(make_scheduler, kwargs, message):
+def test_scheduler_misuse_fails_before_training(
+    make_scheduler: Callable[[torch.optim.Optimizer], LRScheduler],
+    kwargs,  # noqa: ANN001
+    message: str,
+) -> None:
     _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match=message):
         Trainer(device="cpu", max_steps=1).fit(
@@ -384,7 +450,7 @@ def test_scheduler_misuse_fails_before_training(make_scheduler, kwargs, message)
         )
 
 
-def test_scheduler_interval_without_a_scheduler_fails():
+def test_scheduler_interval_without_a_scheduler_fails() -> None:
     _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match="without a scheduler"):
         Trainer(device="cpu", max_steps=1).fit(
@@ -395,7 +461,7 @@ def test_scheduler_interval_without_a_scheduler_fails():
 # --- checks before training -----------------------------------------------------
 
 
-def test_misspelled_binding_name_fails_before_training():
+def test_misspelled_binding_name_fails_before_training() -> None:
     node, graph, _, optimizer = setup()
     bad = LossComposer(
         [LossBinding("ce", nn.CrossEntropyLoss(), ["student.logit", "targets.class"])]
@@ -404,7 +470,7 @@ def test_misspelled_binding_name_fails_before_training():
         Trainer(device="cpu", max_steps=1).fit(graph, batches(1), bad, optimizer)
 
 
-def test_misspelled_metric_name_fails_before_training():
+def test_misspelled_metric_name_fails_before_training() -> None:
     _, graph, loss, optimizer = setup()
     # "student.logit" is a deliberate typo for "student.logits"
     typo = [
@@ -430,7 +496,7 @@ def test_misspelled_metric_name_fails_before_training():
     assert recorder.calls == []
 
 
-def test_trainable_node_missing_from_optimizer_is_named():
+def test_trainable_node_missing_from_optimizer_is_named() -> None:
     node = student()
     projector = ModelNode(
         "projector", nn.Linear(K, K), inputs="student.logits", outputs="z"
@@ -445,13 +511,13 @@ def test_trainable_node_missing_from_optimizer_is_named():
         )
 
 
-def test_trainable_loss_parameter_missing_from_optimizer_is_named():
+def test_trainable_loss_parameter_missing_from_optimizer_is_named() -> None:
     class TemperatureCE(nn.Module):  # a loss with its own learnable parameter
-        def __init__(self):
+        def __init__(self) -> None:
             super().__init__()
             self.temperature = nn.Parameter(torch.ones(()))
 
-        def forward(self, logits, target):
+        def forward(self, logits: Tensor, target: Tensor) -> Tensor:
             return nn.functional.cross_entropy(logits / self.temperature, target)
 
     node, graph, _, optimizer = setup()  # the optimizer holds the student only
@@ -460,7 +526,7 @@ def test_trainable_loss_parameter_missing_from_optimizer_is_named():
         Trainer(device="cpu", max_steps=1).fit(graph, batches(1), loss, optimizer)
 
 
-def test_val_loader_and_metrics_go_together():
+def test_val_loader_and_metrics_go_together() -> None:
     _, graph, loss, optimizer = setup()
     trainer = Trainer(device="cpu", max_steps=1)
     with pytest.raises(ValueError, match="together"):
@@ -471,12 +537,12 @@ def test_val_loader_and_metrics_go_together():
         trainer.fit(graph, batches(1), loss, optimizer, curves=[confusion()])
 
 
-def test_a_failing_on_fit_end_after_a_crash_keeps_the_original_error():
+def test_a_failing_on_fit_end_after_a_crash_keeps_the_original_error() -> None:
     class CrashThenFailToSave(Callback):
-        def on_step_start(self, state, batch):
+        def on_step_start(self, state: TrainingState, batch: Batch) -> None:
             raise RuntimeError("step crashed")
 
-        def on_fit_end(self, state, result):
+        def on_fit_end(self, state: TrainingState, result: TrainingResult) -> None:
             raise OSError("disk full")
 
     _, graph, loss, optimizer = setup()
@@ -487,7 +553,7 @@ def test_a_failing_on_fit_end_after_a_crash_keeps_the_original_error():
     assert caught.value.__notes__ == ["on_fit_end also failed: OSError('disk full')"]
 
 
-def test_empty_loader_fails():
+def test_empty_loader_fails() -> None:
     _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match="no batches"):
         Trainer(device="cpu", max_epochs=1).fit(graph, [], loss, optimizer)
@@ -513,14 +579,16 @@ def test_empty_loader_fails():
         ({"max_steps": 1, "gradient_clip_norm": -1.0}, "gradient_clip_norm"),
     ],
 )
-def test_invalid_trainer_settings(kwargs, message):
+def test_invalid_trainer_settings(kwargs, message: str) -> None:  # noqa: ANN001
     with pytest.raises(ValueError, match=message):
         Trainer(device="cpu", **kwargs)
 
 
-def test_misspelled_hook_fails_before_training():
+def test_misspelled_hook_fails_before_training() -> None:
     class Typo(Callback):
-        def on_validation_ended(self, state, metrics): ...
+        def on_validation_ended(
+            self, state: TrainingState, metrics: dict[str, float]
+        ) -> None: ...
 
     _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match="on_validation_ended"):
@@ -529,7 +597,7 @@ def test_misspelled_hook_fails_before_training():
         )
 
 
-def test_non_callback_is_rejected():
+def test_non_callback_is_rejected() -> None:
     _, graph, loss, optimizer = setup()
     with pytest.raises(TypeError, match="not a Callback"):
         Trainer(device="cpu", max_steps=1).fit(
@@ -544,9 +612,11 @@ def test_non_callback_is_rejected():
 # --- stopping -------------------------------------------------------------------
 
 
-def test_callback_can_stop_training():
+def test_callback_can_stop_training() -> None:
     class StopAfterFirstValidation(Callback):
-        def on_validation_end(self, state, metrics):
+        def on_validation_end(
+            self, state: TrainingState, metrics: dict[str, float]
+        ) -> None:
             state.should_stop = True
 
     _, graph, loss, optimizer = setup()
@@ -567,15 +637,17 @@ def test_callback_can_stop_training():
     [(KeyboardInterrupt, "interrupted"), (RuntimeError, "failed")],
     ids=["ctrl_c", "crash"],
 )
-def test_early_exit_runs_on_fit_end_then_reraises(error, reason):
+def test_early_exit_runs_on_fit_end_then_reraises(
+    error: type[BaseException], reason: StopReason
+) -> None:
     ended = []
 
     class Exit(Callback):
-        def on_step_end(self, state, output):
+        def on_step_end(self, state: TrainingState, output: StepOutput) -> None:
             if state.global_step == 2:
                 raise error
 
-        def on_fit_end(self, state, result):
+        def on_fit_end(self, state: TrainingState, result: TrainingResult) -> None:
             ended.append(result.stop_reason)
 
     _, graph, loss, optimizer = setup()
@@ -589,7 +661,7 @@ def test_early_exit_runs_on_fit_end_then_reraises(error, reason):
 # --- recorded settings ---------------------------------------------------------
 
 
-def test_settings_are_recorded_once_before_training(sink):
+def test_settings_are_recorded_once_before_training(sink: ListSink) -> None:
     _, graph, loss, optimizer = setup(seed=3)
     Trainer(
         device="cpu",
@@ -605,6 +677,7 @@ def test_settings_are_recorded_once_before_training(sink):
     assert (first.kind, first.name, first.step) == ("message", "trainer/settings", 0)
     assert [e.name for e in sink.events].count("trainer/settings") == 1
     settings = first.value
+    assert isinstance(settings, dict)
     assert settings["precision"] == "bf16"
     assert settings["accumulate_grad_batches"] == 2
     assert settings["gradient_clip_norm"] == 1.0
@@ -616,7 +689,7 @@ def test_settings_are_recorded_once_before_training(sink):
     assert settings["callbacks"] == ["HookRecorder"]
 
 
-def test_settings_survive_a_file_sink(tmp_path):
+def test_settings_survive_a_file_sink(tmp_path: Path) -> None:
     node, graph, loss, _ = setup()
     optimizer = torch.optim.Adam(node.parameters(), lr=1e-3)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
@@ -636,20 +709,26 @@ def test_settings_survive_a_file_sink(tmp_path):
     assert (settings["scheduler"], settings["scheduler_interval"]) == ("StepLR", "step")
 
 
-def test_json_safe_values_leaves_out_what_json_cannot_hold():
+def test_json_safe_values_leaves_out_what_json_cannot_hold() -> None:
     settings = {
         "lr": torch.tensor(0.1),
         "betas": (0.9, 0.99),
         "foreach": None,
         "odd": [object()],
+        "nested": {"names": ("student", "teacher")},
+        "nan": float("nan"),
     }
-    assert json_safe_values(settings) == {"betas": [0.9, 0.99], "foreach": None}
+    assert json_safe_values(settings) == {
+        "betas": [0.9, 0.99],
+        "foreach": None,
+        "nested": {"names": ["student", "teacher"]},
+    }
 
 
 # --- result and seeding ---------------------------------------------------------
 
 
-def test_best_picks_the_best_validation():
+def test_best_picks_the_best_validation() -> None:
     history = [(1, {"top1": 0.2, "loss": 3.0}), (2, {"top1": 0.6, "loss": 1.0})]
     result = TrainingResult(2, 2, "max_epochs", history)
     assert result.best("top1") == {"top1": 0.6, "loss": 1.0, "step": 2}
@@ -658,7 +737,7 @@ def test_best_picks_the_best_validation():
         TrainingResult(0, 0, "max_steps", []).best("top1")
 
 
-def test_seed_everything_is_reproducible():
+def test_seed_everything_is_reproducible() -> None:
     seed_everything(3)
     first = torch.randn(4)
     seed_everything(3)

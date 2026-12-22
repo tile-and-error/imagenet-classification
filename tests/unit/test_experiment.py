@@ -1,0 +1,204 @@
+import json
+from collections.abc import Iterable
+from functools import partial
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+from pydantic import ValidationError
+from torch import nn
+from torchmetrics.classification import MulticlassAccuracy
+
+from experiments.datamodule.fakeclassification import FakeClassificationDataModule
+from lwfm.core.config import ExperimentConfig
+from lwfm.orchestration.builder import ExperimentBuilder
+from lwfm.orchestration.experiment import Experiment
+from lwfm.orchestration.hyperparameters import HyperParameters
+from lwfm.util.hyperparameters import grid
+
+from conftest import EXPERIMENT_YAML, K, YamlValue
+
+
+def config(**sections: YamlValue) -> ExperimentConfig:
+    return ExperimentConfig.model_validate(yaml.safe_load(EXPERIMENT_YAML) | sections)
+
+
+class Factories:
+    """The tiny experiment's factories; `calls` records each call's params."""
+
+    def __init__(self, output_root: Path) -> None:
+        self.output_root = output_root
+        self.calls: list[tuple[str, dict[str, float]]] = []
+
+    def student(self, *, hidden: int) -> nn.Module:
+        self.calls.append(("student", {"hidden": hidden}))
+        return nn.Sequential(
+            nn.Flatten(), nn.Linear(12, hidden), nn.ReLU(), nn.Linear(hidden, K)
+        )
+
+    def loss(self, name: str) -> nn.Module:
+        self.calls.append((name, {}))
+        return nn.CrossEntropyLoss()
+
+    def sgd(self, parameters: Iterable[nn.Parameter], *, lr: float) -> torch.optim.SGD:
+        self.calls.append(("optimizer", {"lr": lr}))
+        return torch.optim.SGD(parameters, lr=lr)
+
+    def build(
+        self, experiment: ExperimentConfig, rows: HyperParameters | None = None
+    ) -> Experiment:
+        return ExperimentBuilder.build(
+            experiment,
+            rows,
+            data_module=FakeClassificationDataModule(
+                seed=0,
+                num_classes=K,
+                num_train=8,
+                num_val=4,
+                image_size=(2, 2),
+                batch_size=4,
+            ),
+            model_factories={"student": self.student},
+            loss_factories={
+                name: partial(self.loss, name) for name in experiment.losses
+            },
+            metric_factories={"top1": lambda: MulticlassAccuracy(K, average="micro")},
+            optimizer_factory=self.sgd,
+            scheduler_factory=torch.optim.lr_scheduler.CosineAnnealingLR,
+            sinks=["local"],
+            output_root=self.output_root,
+        )
+
+    def made(self, name: str) -> list[dict[str, float]]:
+        return [params for factory, params in self.calls if factory == name]
+
+
+@pytest.fixture
+def factories(tmp_path: Path) -> Factories:
+    return Factories(tmp_path)
+
+
+def status(output_dir: Path) -> str:
+    return json.loads((output_dir / "status.json").read_text())["status"]
+
+
+def test_each_trial_runs_with_its_own_row(factories: Factories) -> None:
+    rows = HyperParameters(
+        grid({"optimizer.lr": [0.1, 0.01], "student.hidden": [2, 8]})
+    )
+
+    factories.build(config(), rows).run()
+
+    assert factories.made("student") == [{"hidden": r["student.hidden"]} for r in rows]
+    assert factories.made("optimizer") == [{"lr": r["optimizer.lr"]} for r in rows]
+
+
+def test_every_seed_runs_every_row(factories: Factories) -> None:
+    experiment = factories.build(
+        config(seeds=[1, 2]), HyperParameters({"student.hidden": [2, 8]})
+    )
+
+    output_dirs = []
+    for trial in experiment:
+        with trial:
+            output_dirs.append(trial.context.output_dir.name)
+
+    assert output_dirs == ["t000_s1", "t000_s2", "t001_s1", "t001_s2"]
+
+
+def test_without_rows_the_config_runs_as_written(factories: Factories) -> None:
+    experiment = factories.build(config())
+
+    with next(experiment) as trial:
+        assert trial.context.config == config()
+    assert next(experiment, None) is None
+
+
+def test_trials_are_built_lazily(factories: Factories) -> None:
+    experiment = factories.build(config(), HyperParameters({"student.hidden": [2, 8]}))
+    assert factories.made("student") == []
+
+    with next(experiment):
+        assert factories.made("student") == [{"hidden": 2}]
+
+
+def test_combinations_may_not_use_test(factories: Factories) -> None:
+    recipe: YamlValue = [
+        {"fit": {}},
+        {"evaluate": {"weights": "fit.last", "split": "test"}},
+    ]
+    rows = HyperParameters({"optimizer.lr": [0.1]})
+
+    with pytest.raises(ValueError, match="test"):
+        factories.build(config(recipe=recipe), rows)
+
+
+def test_an_empty_table_raises(factories: Factories) -> None:
+    with pytest.raises(ValueError, match="no rows"):
+        factories.build(config(), HyperParameters({}))
+
+
+def test_run_completes_and_closes_every_trial(factories: Factories) -> None:
+    scheduler: YamlValue = {"interval": "step", "params": {"T_max": 1}}
+    rows = HyperParameters({"optimizer.lr": [0.1, 0.01]})
+    experiment = factories.build(config(scheduler=scheduler), rows)
+
+    experiment.run()
+
+    runs = sorted(path for path in factories.output_root.glob("tiny/*/*"))
+    assert [path.name for path in runs] == ["t000_s0", "t001_s0"]
+    for run in runs:
+        assert status(run) == "completed"
+        assert (run / "summary.json").exists()  # written when the trial closes
+        assert (run / "checkpoints/fit/student/last_weights.pt").exists()
+
+
+def test_each_fit_stage_gets_a_fresh_optimizer(factories: Factories) -> None:
+    recipe: YamlValue = [{"fit": {"name": "train"}}, {"fit": {"name": "finetune"}}]
+
+    factories.build(config(recipe=recipe)).run()
+
+    assert factories.made("optimizer") == [{"lr": 0.1}, {"lr": 0.1}]
+
+
+def test_a_zero_weight_loss_is_not_built(factories: Factories) -> None:
+    losses = yaml.safe_load(EXPERIMENT_YAML)["losses"]
+    losses["aux"] = losses["ce"] | {"params": {"weight": 0.0}}
+
+    with next(factories.build(config(losses=losses))):
+        assert [name for name, _ in factories.calls if name in losses] == ["ce"]
+
+
+@pytest.mark.parametrize(
+    "address", ["optimizer.momentum", "student.inputs", "teacher.dropout", "lr"]
+)
+def test_unknown_address_raises_before_building(
+    factories: Factories, address: str
+) -> None:
+    with pytest.raises(ValueError, match=address):
+        factories.build(
+            config(), HyperParameters({"student.hidden": [2], address: [1]})
+        )
+    assert factories.made("student") == []
+
+
+def test_metric_params_cannot_be_set(factories: Factories) -> None:
+    metrics: YamlValue = {
+        "top1": {"inputs": ["student.logits", "targets.class"], "params": {"k": 1}}
+    }
+    with pytest.raises(ValueError, match="metric"):
+        factories.build(config(metrics=metrics), HyperParameters({"top1.k": [5]}))
+
+
+def test_values_are_validated(factories: Factories) -> None:
+    with pytest.raises(ValidationError, match="weight"):
+        factories.build(config(), HyperParameters({"ce.weight": [-1.0]}))
+
+
+def test_every_entry_needs_a_factory(factories: Factories) -> None:
+    models = yaml.safe_load(EXPERIMENT_YAML)["models"]
+    models["teacher"] = {"inputs": ["inputs.image"], "outputs": ["logits"]}
+
+    with pytest.raises(ValueError, match="teacher"):
+        factories.build(config(models=models))

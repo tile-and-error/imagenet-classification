@@ -3,13 +3,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import torch
+from torch import Tensor
 
-from lwfm.core.losses import LossBinding
 from lwfm.core.types import Batch
+from lwfm.loss.losses import LossBinding
 from lwfm.results.artifacts import save_artifact
+from lwfm.training.state import CallbackState
 
 if TYPE_CHECKING:
-    from lwfm.training.state import StepOutput, TrainingResult, TrainingState
+    from lwfm.training.state import (
+        Checkpoint,
+        StepOutput,
+        TrainingResult,
+        TrainingState,
+    )
 
 # In the order they first fire within a fit
 HOOKS = (
@@ -78,6 +85,13 @@ class Callback:
     ) -> None: ...
     def on_fit_end(self, state: "TrainingState", result: "TrainingResult") -> None: ...
 
+    # What the callback has learned during a fit (e.g. a best value), saved in
+    # last.pt so `Trainer.fit(resume_from=...)` carries on from it
+    def state_dict(self) -> CallbackState:
+        return {}
+
+    def load_state_dict(self, state_dict: CallbackState) -> None: ...
+
 
 def check_callbacks(callbacks: Sequence[Callback]) -> None:
     """Rejects anything that isn't a Callback, and any on_* method that isn't a hook
@@ -103,6 +117,8 @@ def improved(
     goal: Literal["max", "min"],
     min_delta: float = 0.0,
 ) -> bool:
+    """Check whether a new metric value is better than the previous best, given the
+    goal and a minimum"""
     if best is None:
         return True
     return value > best + min_delta if goal == "max" else value < best - min_delta
@@ -138,7 +154,7 @@ class LossWeightSchedule(Callback):
 
     def on_step_start(self, state: "TrainingState", batch: Batch) -> None:
         # Changing a binding's float weight is safe: LossComposer reads it on every
-        # call. (Swapping its loss module is not; see lwfm/core/losses.py.)
+        # call. (Swapping its loss module is not; see lwfm/loss/losses.py.)
         assert self.binding is not None
         self.binding.weight = self.weight_at_step(state.global_step)
 
@@ -177,6 +193,17 @@ class EarlyStopping(Callback):
         limit = self.max_validations_without_improvement
         if self.validations_without_improvement >= limit:
             state.should_stop = True
+
+    def state_dict(self) -> CallbackState:
+        return {
+            "best": self.best,
+            "validations_without_improvement": self.validations_without_improvement,
+        }
+
+    def load_state_dict(self, state_dict: CallbackState) -> None:
+        count = state_dict["validations_without_improvement"]
+        assert isinstance(count, int)
+        self.best, self.validations_without_improvement = state_dict["best"], count
 
 
 class ModelCheckpoint(Callback):
@@ -223,6 +250,12 @@ class ModelCheckpoint(Callback):
             require_metric(self, self.monitored_metric, state)
         self.best_value = None
 
+    def state_dict(self) -> CallbackState:
+        return {"best_value": self.best_value}
+
+    def load_state_dict(self, state_dict: CallbackState) -> None:
+        self.best_value = state_dict["best_value"]
+
     def on_validation_end(
         self, state: "TrainingState", metrics: dict[str, float]
     ) -> None:
@@ -245,12 +278,16 @@ class ModelCheckpoint(Callback):
                 "checkpoint/last_weights",
             )
 
-    def _node_weights(self, state: "TrainingState") -> dict:
+    def _node_weights(self, state: "TrainingState") -> dict[str, Tensor]:
         # The deployable module only: no teachers, no training-only projectors
         return state.graph.deployable_model(self.node).state_dict()
 
     def _save(
-        self, state: "TrainingState", contents: dict, path: Path, event_name: str
+        self,
+        state: "TrainingState",
+        contents: "Checkpoint | dict[str, Tensor]",
+        path: Path,
+        event_name: str,
     ) -> None:
         save_artifact(
             self.run_dir,

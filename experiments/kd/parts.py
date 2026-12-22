@@ -16,11 +16,12 @@ import json
 import math
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from itertools import islice
 from pathlib import Path
+from typing import Protocol, cast
 
 import torch
 from torch import Tensor, nn
@@ -29,9 +30,11 @@ from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score
 from torchmetrics.regression import CosineSimilarity
 from torchvision.io import ImageReadMode, decode_image
 from torchvision.models import (
+    ResNet,
     ResNet34_Weights,
     ResNet50_Weights,
     ViT_B_16_Weights,
+    WeightsEnum,
     resnet18,
     resnet34,
     resnet50,
@@ -42,11 +45,11 @@ from torchvision.transforms import v2
 
 from lwfm.core.batch import to_device
 from lwfm.core.graph import ExecutionGraph, ModelNode
-from lwfm.core.losses import LossBinding, LossComposer
 from lwfm.core.types import Batch
 from lwfm.evaluation.benchmarks import inference_cost
 from lwfm.evaluation.evaluator import Evaluator
 from lwfm.evaluation.metrics import CurveBinding, MetricBinding
+from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.results.artifacts import save_artifact
 from lwfm.results.curves import ConfusionMatrix
 from lwfm.results.events import RunEvent
@@ -324,7 +327,7 @@ class SplitData:
         index = [self.spec.imagenet_index(self.root, c) for c in named]
         missing = [c for c, i in zip(named, index, strict=True) if i is None]
         assert not missing, f"classes {missing} have no ImageNet-1k equivalent"
-        return index
+        return [i for i in index if i is not None]
 
     def other_folders(self) -> list[str]:
         """The source folders behind "other", read from the train manifest's paths
@@ -356,7 +359,7 @@ class SplitData:
 class ResNetWithEmbed(nn.Module):
     """A torchvision ResNet that also returns its pooled feature."""
 
-    def __init__(self, net: nn.Module):
+    def __init__(self, net: ResNet):
         super().__init__()
         self.net = net
 
@@ -371,7 +374,7 @@ class ResNetWithEmbed(nn.Module):
 class ViTWithEmbed(nn.Module):
     """A torchvision VisionTransformer that also returns its class token."""
 
-    def __init__(self, net: nn.Module):
+    def __init__(self, net: VisionTransformer):
         super().__init__()
         self.net = net
 
@@ -383,10 +386,24 @@ class ViTWithEmbed(nn.Module):
         return {"logits": n.heads(embed), "embed": embed}
 
 
+class DinoV2Backbone(Protocol):
+    def get_intermediate_layers(
+        self, x: Tensor, n: int, *, return_class_token: bool
+    ) -> Sequence[tuple[Tensor, Tensor]]: ...
+
+
+class DinoV2Classifier(Protocol):
+    """The parts used of the torch.hub model, whose class can't be imported here."""
+
+    backbone: DinoV2Backbone
+    layers: int
+    linear_head: nn.Module
+
+
 class DinoV2WithEmbed(nn.Module):
     """DINOv2 with its linear head (torch.hub `dinov2_vitb14_lc`)."""
 
-    def __init__(self, net: nn.Module):
+    def __init__(self, net: DinoV2Classifier):
         super().__init__()
         self.net = net
 
@@ -407,6 +424,9 @@ class ToStudentClasses(nn.Module):
     logits in label order, then one "other" logit merging the `other` classes,
     logsumexp(z[other]) - shift. Logits of classes in neither list are dropped."""
 
+    keep: Tensor
+    other: Tensor
+
     def __init__(
         self,
         keep: list[int],
@@ -415,8 +435,9 @@ class ToStudentClasses(nn.Module):
     ):
         super().__init__()
         assert len(set(keep)) == len(keep), "two classes share a teacher class"
-        assert not set(keep) & set(other or []), "a class is both kept and other"
-        self.has_other = bool(other)
+        other = [] if other is None else other
+        assert not set(keep) & set(other), "a class is both kept and other"
+        self.has_other = len(other) > 0
         # Why the shift: merging n classes makes "other" n times likelier than a kept
         # class before the image is seen. When the teacher is unsure (e.g. 64 px
         # images upsampled to 224 px) that prior wins, and it calls most kept-class
@@ -424,11 +445,11 @@ class ToStudentClasses(nn.Module):
         # logit-adjustment correction) but pulls "other" images towards the kept
         # classes, so tune_other_shift picks a shift between on val, by macro-F1.
         # ResNet-50, Tiny 10 + 40 val: macro-F1 0.58 at 0, 0.69 at 2.3, 0.57 at 3.7.
-        if self.has_other and shift is None:
-            shift = math.log(len(other))  # the balanced prior
-        self.shift = shift if self.has_other else 0.0
+        self.shift = 0.0
+        if self.has_other:  # by default, the balanced prior
+            self.shift = math.log(len(other)) if shift is None else shift
         self.register_buffer("keep", torch.tensor(keep), persistent=False)
-        self.register_buffer("other", torch.tensor(other or []), persistent=False)
+        self.register_buffer("other", torch.tensor(other), persistent=False)
 
     def forward(self, out: dict[str, Tensor]) -> dict[str, Tensor]:
         z = out["logits"]
@@ -446,7 +467,7 @@ def resnet18_student(num_classes: int, image_size: int) -> nn.Module:
     net = resnet18(num_classes=num_classes)
     if image_size <= 64:
         net.conv1 = nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False)
-        net.maxpool = nn.Identity()
+        net.register_module("maxpool", nn.Identity())
     return ResNetWithEmbed(net)
 
 
@@ -467,7 +488,7 @@ def vit_ti_student(num_classes: int, image_size: int) -> nn.Module:
     )
 
 
-def weights(w, pretrained: bool):
+def weights[W: WeightsEnum](w: W, pretrained: bool) -> W | None:
     return w if pretrained else None
 
 
@@ -533,8 +554,11 @@ TEACHERS = {
     "dinov2_b14": ModelSpec(  # 84.5, self-supervised; code + weights from GitHub
         lambda p: DinoV2WithEmbed(
             # ":main" pins the branch, so a cached copy loads without internet access
-            torch.hub.load(
-                "facebookresearch/dinov2:main", "dinov2_vitb14_lc", pretrained=p
+            cast(
+                DinoV2Classifier,
+                torch.hub.load(
+                    "facebookresearch/dinov2:main", "dinov2_vitb14_lc", pretrained=p
+                ),
             )
         ),
         dim=768,
@@ -558,6 +582,7 @@ def student_node(name: str, data: SplitData) -> ModelNode:
 def teacher_model(name: str, pretrained: bool = True) -> nn.Sequential:
     """A teacher as trained: resize to its input size, normalise, 1000-way output."""
     spec = TEACHERS[name]
+    assert spec.input_size is not None, f"teacher {name} has no input_size"
     return nn.Sequential(
         v2.Resize((spec.input_size, spec.input_size), antialias=True),
         v2.Normalize(spec.mean, spec.std),
@@ -687,7 +712,7 @@ def fit_teacher_head(
     if path.exists():
         return torch.load(path, weights_only=False)["rows"]
 
-    def embed(split):
+    def embed(split: str) -> tuple[Tensor, Tensor]:
         return teacher_embeddings(
             teacher,
             data,
@@ -747,6 +772,7 @@ def fit_teacher_head(
         )
         if best is None or best_f1 > best[0]:
             best = (best_f1, head)
+    assert best is not None, "weight_decays is empty"
     chosen = max(rows, key=lambda r: r["val_macro_f1"])
     for row in rows:
         row["chosen"] = row is chosen
@@ -853,7 +879,7 @@ def teacher_embed_stats(
     return h.mean(0).float(), h.std(0).clamp_min(1e-6).float()
 
 
-def loss_hparams(loss: nn.Module) -> dict:
+def loss_hparams(loss: Callable[..., Tensor]) -> dict:
     """The plain-number settings of a loss (T, alpha, beta, ...), for the manifest."""
     return {
         k: v
@@ -983,7 +1009,9 @@ class Setup:
     def needs_probe(self) -> bool:
         return not self.ce
 
-    def build(self, data: SplitData, pretrained: bool = True):
+    def build(
+        self, data: SplitData, pretrained: bool = True
+    ) -> tuple[list[ModelNode], list[LossBinding]]:
         """The graph nodes and loss bindings this setup trains with."""
         nodes = [student_node(self.student, data)]
         losses = []
@@ -1018,7 +1046,9 @@ class Setup:
         return replace(budget, **settings)
 
 
-def make_optimizer(cfg: TrainConfig, params) -> torch.optim.Optimizer:
+def make_optimizer(
+    cfg: TrainConfig, params: list[nn.Parameter]
+) -> torch.optim.Optimizer:
     """AdamW, or SGD with Nesterov momentum, as the config says."""
     if cfg.optimizer == "adamw":
         return torch.optim.AdamW(params, lr=cfg.lr, weight_decay=cfg.weight_decay)
@@ -1031,7 +1061,9 @@ def make_optimizer(cfg: TrainConfig, params) -> torch.optim.Optimizer:
     )
 
 
-def make_scheduler(cfg: TrainConfig, optimizer, steps_per_epoch: int):
+def make_scheduler(
+    cfg: TrainConfig, optimizer: torch.optim.Optimizer, steps_per_epoch: int
+) -> torch.optim.lr_scheduler.LRScheduler:
     """One-cycle, or linear warmup then cosine decay. Both step once per batch."""
     total = cfg.epochs * steps_per_epoch
     if cfg.schedule == "one_cycle":
@@ -1049,7 +1081,9 @@ def make_scheduler(cfg: TrainConfig, optimizer, steps_per_epoch: int):
     )
 
 
-def epoch_ramp(target: float, ramp_epochs: int, steps_per_epoch: int):
+def epoch_ramp(
+    target: float, ramp_epochs: int, steps_per_epoch: int
+) -> Callable[[int], float]:
     """A loss weight rising linearly from 0 to `target` over `ramp_epochs`, held for
     each epoch, as a function of the optimizer step (for LossWeightSchedule)."""
     return lambda step: target * min(1.0, step // steps_per_epoch / ramp_epochs)
@@ -1065,7 +1099,7 @@ def fit(
     device: torch.device,
     sink: OutputSink,
     metrics: list[MetricBinding],
-    curves: list[CurveBinding] = (),
+    curves: Sequence[CurveBinding] = (),
 ) -> TrainingResult:
     """Trains with lwfm's Trainer: one optimizer step per batch, the LR schedule
     stepped every step, DKD's weight ramped in over cfg.ramp_epochs, and validation
@@ -1109,10 +1143,12 @@ def fit(
 def teacher_variant(node: ModelNode) -> dict:
     """How a teacher node makes its logits, for the manifest: a trained head, or the
     mapped ImageNet logits with their "other" shift."""
+    assert isinstance(node.module, nn.Sequential)
     last = node.module[-1]
     if isinstance(last, TaskHead):
         head = last.head
         return {"teacher_head": "linear" if isinstance(head, nn.Linear) else "mlp"}
+    assert isinstance(last, ToStudentClasses)
     return {"teacher_head": None, "other_shift": last.shift}
 
 
@@ -1153,7 +1189,11 @@ def run(
         "seed": seed,
         "student": setup.student,
         "teacher": setup.teacher if setup.needs_teacher else None,
-        **(teacher_variant(graph.nodes["teacher"]) if setup.needs_teacher else {}),
+        **(
+            teacher_variant(cast(ModelNode, graph.nodes["teacher"]))
+            if setup.needs_teacher
+            else {}
+        ),
         "losses": {
             b.name: {"weight": b.weight, **loss_hparams(b.loss)} for b in losses
         },

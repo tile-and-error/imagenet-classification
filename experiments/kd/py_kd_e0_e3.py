@@ -27,6 +27,7 @@ matplotlib.use("Agg")  # no display on a compute node: plots are saved as PNG
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 import torch  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
@@ -62,7 +63,7 @@ from experiments.kd.parts import (  # noqa: E402
     tune_other_shift,
 )
 from lwfm.core.graph import ExecutionGraph  # noqa: E402
-from lwfm.core.losses import LossComposer  # noqa: E402
+from lwfm.loss.losses import LossComposer  # noqa: E402
 
 # The choices, as in the notebook's setup cell
 DATASET = "tiny-imagenet"
@@ -133,7 +134,7 @@ def table(ctx: Ctx, name: str, df: pd.DataFrame, title: str) -> None:
     print(f"\n--- {title}\n    saved: {path.relative_to(REPO)}\n{body}", flush=True)
 
 
-def figure(ctx: Ctx, name: str, fig: plt.Figure) -> None:
+def figure(ctx: Ctx, name: str, fig: Figure) -> None:
     path = ctx.report / f"{name}.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
@@ -145,7 +146,7 @@ def show(ctx: Ctx, pattern: str, sort: str = "eval/val/bal_acc") -> pd.DataFrame
     df = pd.DataFrame(results(pattern, ctx.runs))
     if df.empty:
         return df
-    return df[[c for c in SHOWN if c in df]].sort_values(sort, ascending=False)
+    return df.filter(items=SHOWN).sort_values(by=sort, ascending=False)
 
 
 def logged(ctx: Ctx, run_name: str, name: str) -> list:
@@ -170,7 +171,7 @@ def setup(mode: str) -> Ctx:
     ).name
     # One loader worker per CPU the job was given, less one for the main process.
     # sched_getaffinity follows Slurm's --cpus-per-task; macOS doesn't have it.
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 8
+    cpus = len(os.sched_getaffinity(0)) if sys.platform == "linux" else 8
     workers = 0 if mode == "smoke" else max(1, cpus - 1)
     data = SplitData(DATASET, split, workers=workers)
     root = RUNS if mode == "full" else RUNS / mode  # modes never mix their runs
@@ -250,11 +251,14 @@ def sanity_checks(ctx: Ctx) -> None:
     section("SANITY CHECKS (random weights, seconds)")
     data = ctx.data
     batch = next(iter(data.loader("val", 4)))
+    built = []
     for student in STUDENTS_TO_RUN:
         setup = Setup(student, TEACHER, logit=partial(KD, T=4), alpha=0.9)
         nodes, losses = setup.build(data, pretrained=False)
         graph = ExecutionGraph(nodes)
         print(f"{student} output shapes: {graph.preflight(batch)}")
+        built.append((graph, losses))
+    graph, losses = built[-1]  # the last student's, for the checks below
     for b in losses:
         print(f"loss {b.name}: weight {b.weight}, reads {b.inputs}")
 
@@ -451,11 +455,11 @@ def e0c(ctx: Ctx, shifts: dict) -> tuple[str, partial]:
         "val balanced accuracy",
     )
     scores = (
-        check[check["teacher"] != "no-teacher"]
+        check.loc[check["teacher"] != "no-teacher"]
         .groupby("teacher")["eval/val/bal_acc"]
         .mean()
     )
-    tag = scores.idxmax()  # e.g. "resnet50-linear"
+    tag = str(scores.idxmax())  # e.g. "resnet50-linear"
     print(f"\nE1-E3 use the teacher variant {tag} (best mean student val bal. acc.)")
     return tag, partial(
         Setup, teacher=TEACHER, **variants[tag.removeprefix(f"{TEACHER}-")]
@@ -614,7 +618,7 @@ def e3(ctx: Ctx, tag: str, S: partial, e2_exps: dict, e2_best: dict) -> None:
 def summary(ctx: Ctx) -> None:
     section("RESULTS: every training run, mean / std / count over seeds")
     df = pd.DataFrame(results(runs=ctx.runs))
-    df = df[~df["run"].str.startswith("teachers/")]  # training runs only
+    df = df.loc[~df["run"].str.startswith("teachers/")]  # training runs only
     parts = df["run"].str.split("/")  # <variant>/<experiment>/<student>/<stage>/<setup>
     df["teacher"], df["experiment"] = parts.str[0], parts.str[1]
     df["stage"] = parts.str[3]
@@ -638,22 +642,22 @@ def summary(ctx: Ctx) -> None:
     fig, axes = plt.subplots(
         1, len(STUDENTS_TO_RUN), squeeze=False, figsize=(6 * len(STUDENTS_TO_RUN), 4)
     )
-    main_runs = df[df["stage"] == "main"]
+    main_runs = df.loc[df["stage"] == "main"]
     for ax, student in zip(axes[0], STUDENTS_TO_RUN, strict=True):
-        for config, group in main_runs[main_runs["student"] == student].groupby(
-            ["teacher", "experiment", "config"]
-        ):
+        setups = main_runs.loc[main_runs["student"] == student]
+        labels = setups["teacher"] + "/" + setups["experiment"] + "/" + setups["config"]
+        for label, group in setups.groupby(labels):
             curves = [logged(ctx, r, "eval/val/bal_acc") for r in group["run"]]
             n = min(map(len, curves))
             mean = [sum(c[i] for c in curves) / len(curves) for i in range(n)]
-            ax.plot(mean, label="/".join(config))
+            ax.plot(mean, label=str(label))
         ax.set(title=student, xlabel="epoch", ylabel="val balanced accuracy")
         ax.legend(fontsize=7)
     figure(ctx, "val_curves_main", fig)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument(
         "--mode",
         choices=["auto", "smoke", "local", "full"],

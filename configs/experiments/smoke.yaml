@@ -1,0 +1,44 @@
+schema_version: 1
+name: smoke_resnet18
+seeds: [42]
+
+# Set in Python, not here: device (cpu), sinks (local, console), and the data
+# module, FakeClassificationDataModule(num_classes=10, num_train=32, num_val=16,
+# image_size=(64, 64), batch_size=8, num_workers=0). Factories are in
+# examples/full_tutorial_code.py.
+
+models:
+  student: # make_student(): ImageNet Normalize, then resnet18(num_classes=10)
+    inputs: [inputs.image]
+    outputs: [logits]
+    deploy: true
+
+losses:
+  ce: # nn.CrossEntropyLoss
+    inputs: [student.logits, targets.class]
+    params:
+      weight: 1.0
+
+metrics:
+  top1: # partial(MulticlassAccuracy, num_classes=10, top_k=1, average="micro")
+    inputs: [student.logits, targets.class]
+  top5: # partial(MulticlassAccuracy, num_classes=10, top_k=5, average="micro")
+    inputs: [student.logits, targets.class]
+
+optimizer: # make_sgd(parameters, *, lr) -> torch.optim.SGD(parameters, lr=lr)
+  params:
+    lr: 0.01
+
+scheduler: # torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max)
+  interval: step
+  params:
+    T_max: 2 # = training.max_steps
+
+objective:
+  metric: val/top1
+  goal: max
+
+training:
+  max_epochs: 1
+  max_steps: 2
+# recipe omitted: the default (fit, evaluate fit.best on val, benchmark fit.best)

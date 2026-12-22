@@ -36,9 +36,13 @@ htmlcov/
 !.env.example
 
 # Downloaded datasets and temporary shard downloads
-data/
+data*/
 _download/
 
+.DS_Store
 .DS_Store/
-# Experiment outputs (checkpoints, logs)
+
+# Ignore model runs
 runs/
+configs/devices/
+run_outputs/

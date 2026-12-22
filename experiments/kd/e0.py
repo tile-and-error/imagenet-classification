@@ -18,7 +18,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from experiments.kd import common, parts  # noqa: E402
 from lwfm.core.graph import ExecutionGraph  # noqa: E402
-from lwfm.core.losses import LossComposer  # noqa: E402
+from lwfm.loss.losses import LossComposer  # noqa: E402
 
 
 def overview(ctx: common.Ctx) -> None:
@@ -57,6 +57,7 @@ def sanity_checks(ctx: common.Ctx) -> None:
     common.section(ctx, "SANITY CHECKS (random weights, seconds)")
     data = ctx.data
     batch = next(iter(data.loader("val", 4)))
+    built = []
     for student in common.STUDENTS_TO_RUN:
         setup = parts.Setup(
             student, common.TEACHER, logit=partial(parts.KD, T=4), alpha=0.9
@@ -64,6 +65,8 @@ def sanity_checks(ctx: common.Ctx) -> None:
         nodes, losses = setup.build(data, pretrained=False)
         graph = ExecutionGraph(nodes)
         common.note(ctx, f"shapes/{student}", str(graph.preflight(batch)))
+        built.append((graph, losses))
+    graph, losses = built[-1]  # the last student's, for the checks below
     for b in losses:
         common.note(ctx, f"loss/{b.name}", f"weight {b.weight}, reads {b.inputs}")
 
@@ -289,11 +292,11 @@ def e0c(ctx: common.Ctx, shifts: dict) -> None:
         "val balanced accuracy",
     )
     scores = (
-        check[check["teacher"] != "no-teacher"]
+        check.loc[check["teacher"] != "no-teacher"]
         .groupby("teacher")["eval/val/bal_acc"]
         .mean()
     )
-    tag = scores.idxmax()  # e.g. "resnet50-linear"
+    tag = str(scores.idxmax())  # e.g. "resnet50-linear"
     common.save_decision(ctx, "teacher_variant", tag)
 
 
