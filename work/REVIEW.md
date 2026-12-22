@@ -24,3 +24,4 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-17 | T-14 | cost metrics in the report | rows with the same student differ in latency and throughput only by noise; pool cost per student before drawing a Pareto front | T-10 |
 | R-18 | T-25 | `stages.py:83` | each deployed node writes the same full `last.pt`, but only the first is read; fix before a recipe deploys two nodes | phase 2 |
 | R-19 | T-25 | `lwfm/results/artifacts.py:28` | a kill during a save leaves a partial `last.tmp.pt`; delete these when cleaning up runs | user |
+| R-20 | T-23 | `test_benchmark_stage.py` | the full suite went from about 47 to 95 s, partly from the full batch-size search in tests; pass small `batch_sizes` | T-31 |
