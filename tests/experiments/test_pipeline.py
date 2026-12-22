@@ -2,6 +2,7 @@
 networks in place of the real ones. Nothing is downloaded."""
 
 from collections.abc import Callable, Iterator
+from copy import copy
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -24,6 +25,7 @@ from experiments.utils.models.students import STUDENTS
 from experiments.utils.models.teachers import TEACHERS
 from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.experiment import Experiment, Trial
+from lwfm.training.trainer import seed_everything
 
 type Launch = Callable[[], None]
 type Build = Callable[[Launch], Iterator[Trial]]
@@ -53,27 +55,17 @@ def tiny_student(dim: int, num_classes: int, image_size: int) -> nn.Module:
     return TinyNet(dim, num_classes)
 
 
-class SmallLoader(DataLoader):
-    """Small batches, and no worker processes."""
+full_loader = images.ImageData.loader
 
-    def __init__(
-        self,
-        dataset: images.ManifestDataset,
-        *,
-        batch_size: int,
-        shuffle: bool,
-        drop_last: bool,
-        generator: torch.Generator,
-        num_workers: int,
-        pin_memory: bool,
-    ):
-        super().__init__(
-            dataset,
-            batch_size=min(batch_size, 16),
-            shuffle=shuffle,
-            drop_last=drop_last,
-            generator=generator,
-        )
+
+def small_loader(
+    data: images.ImageData, split: str, *, train: bool = False
+) -> DataLoader:
+    """The loader of a copy with small batches and no workers, so that `data` keeps
+    the settings the command gave it."""
+    small = copy(data)
+    small.batch_size, small.eval_batch_size, small.workers = 16, 16, 0
+    return full_loader(small, split, train=train)
 
 
 @pytest.fixture(scope="module")
@@ -98,7 +90,7 @@ def build(image_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(splits, "REPO", tmp_path)  # where manifests are written
     monkeypatch.setattr(runner, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(teachers, "pick_device", lambda: torch.device("cpu"))
-    monkeypatch.setattr(images, "DataLoader", SmallLoader)
+    monkeypatch.setattr(images.ImageData, "loader", small_loader)
     for name in STUDENTS:
         monkeypatch.setitem(STUDENTS, name, partial(tiny_student, EMBED[name]))
     for name in TEACHERS:
@@ -130,7 +122,7 @@ def settings(config: ExperimentConfig) -> ExperimentConfig:
 def first_losses(trial: Trial) -> dict[str, Tensor]:
     """Each loss term, and the total, on the trial's first training batch."""
     context = trial.context
-    torch.manual_seed(context.seed)  # the same augmentation for either layout
+    seed_everything(context.seed)  # the same order and augmentation for either layout
     batch = next(iter(context.data_module.train_dataloader()))
     total, terms = context.loss_composer(batch, context.execution_graph(batch))
     return terms | {"total": total.detach()}
