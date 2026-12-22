@@ -11,9 +11,9 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | done |
 | T-06 | 0 | Report loader, results table and training curves | one command turns a runs folder into `reports/<name>/`; tested on a small fake runs folder | experiment-developer | | done |
 | T-07 | 0 | Review the run folder's contents and the `lwfm` interfaces that `experiments/utils` uses | ranked findings and any framework proposals handed back | senior-reviewer | | done |
-| T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | review |
+| T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | doing (round 1 fixes) |
 | T-09 | 0 | Cost metrics: add throughput and peak GPU memory | every cost metric in PROMPT.md is measured for a trained student | experiment-developer | T-13, T-23 | blocked (measured by T-23; done once T-14 merges the benchmark stage and J-02 passes) |
-| T-10 | 0 | Quality against cost plots, with the Pareto front | plots are listed in the report's dictionary | experiment-developer | T-06, T-09 | doing |
+| T-10 | 0 | Quality against cost plots, with the Pareto front | plots are listed in the report's dictionary | experiment-developer | T-06, T-09 | review |
 | T-11 | 1 | Multi-teacher KD with a configurable aggregation | two teachers train one student from the YAML alone; factories chosen by a `kind` param, not entry name (T-07 #8, KDM-01/02) | experiment-developer | T-03, T-05 | todo |
 | T-12 | 0 | Make resume with `ImageData` replay the right images (`images.py:88`) | a resumed run sees the same batches as an uninterrupted one, in a test | experiment-developer | | done |
 | T-13 | 0 | F-01 benchmark stage | the stage writes `benchmark/<metric>` for the named node | framework-developer | F-01 | done |

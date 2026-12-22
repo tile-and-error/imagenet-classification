@@ -29,3 +29,5 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-22 | T-32 | `distillation.py:101,109` and `RESEARCH_kd-logit.md` KDL-05 | say that DIST departs from the paper for near-constant predictions, and that no single fixed floor suits 11 and 1000 classes | next change to those files |
 | R-23 | T-31 | `report/trials.py` `_settings` | nulls stay in `recipe.stages`, so trials with a benchmark step from before and after T-31 would not group | no such runs exist; merge T-31 before J-01 |
 | R-24 | T-31 | `report/` device column | it comes from the manifest, so it names the GPU even for a CPU run; read `benchmark/measured_on` | T-20 |
+| R-25 | T-08 | loss argument order | only the comparison with `experiments/kd/` catches a swapped student and teacher; add a test before R-04 deletes that folder | with R-04 |
+| R-26 | T-10 | `report/trials.py`, `same_student` | add the recorded dtype, so that a precision change is not pooled with the dense student | T-20, after T-31 |
