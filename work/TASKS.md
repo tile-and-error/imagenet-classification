@@ -5,7 +5,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | ID | Phase | Task | Done when | Role | Needs | Status |
 |---|---|---|---|---|---|---|
 | T-01 | 0 | Research `kd-logit` | `RESEARCH_kd-logit.md` exists, covering the KD, DKD and DIST losses we have | researcher | | done |
-| T-02 | 0 | Research `kd-feature` | topic file exists, covering the projector choice and CNN-ViT pairs | researcher | | doing |
+| T-02 | 0 | Research `kd-feature` | topic file exists, covering the projector choice and CNN-ViT pairs | researcher | | done |
 | T-03 | 0 | Research `kd-multi-teacher` | topic file exists, covering aggregation of logits and of features | researcher | | done |
 | T-04 | 0 | Research `evaluation` | topic file exists, covering each cost metric in PROMPT.md and how to measure it fairly | researcher | | done |
 | T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | review |
@@ -24,6 +24,8 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-18 | 1 | Logit KD additions KDL-02, 03, 04, 07 | see `RESEARCH_kd-logit.md`; split when started | experiment-developer | T-17 | todo |
 | T-19 | 1 | Label-only baselines tuned per student (AdamW for `vit_ti`) | baseline sweep per student in `sweeps.py` | experiment-developer | T-05 | todo |
 | T-20 | 0 | Save per-image predictions and named/"other" recall for paired comparison | see EVAL items in `RESEARCH_evaluation.md` | experiment-developer | T-05, T-06 | todo |
+| T-21 | 1 | Feature KD: projector `kind`/`out_norm`, teacher normalisation and centring, `cos.weight` sweep 1/5/25 (KDF-01, 02) | see `RESEARCH_kd-feature.md` | experiment-developer | T-11 | todo |
+| T-22 | 1 | RSD loss for CNN-ViT pairs (KDF-03) | known-value test, YAML entry, smoke config | experiment-developer | T-21 | todo |
 
 # Jobs for the user
 
