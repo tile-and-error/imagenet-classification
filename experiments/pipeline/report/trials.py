@@ -1,9 +1,7 @@
 """Reads run folders into one table. Its columns are
 
     run, path, name, seed, epochs, smoke, finished
-    device, dtypes      what the costs were measured on, and the weights' dtypes. Blank
-                        without costs. Older runs recorded neither: their device is that
-                        of the machine, marked "(assumed)", and their dtypes are blank
+    device, dtypes      what the costs were measured on, and the weights' dtypes
     missing_parent      the run it was resumed from, if that folder is not there
     config              the settings as text: equal for trials that differ only by seed
     student             likewise, but only settings that may change the deployed model
@@ -67,13 +65,6 @@ def same_student(trials: pd.DataFrame) -> list[str]:
     return ["device", "dtypes", "student", *known]
 
 
-def one_value(seeds: pd.DataFrame, cost: str) -> bool:
-    """Whether a cost can be summarised over these trials: not if they were measured at
-    different dtypes or, for a timed cost, on different devices."""
-    same = ["dtypes"] if cost in EXACT_COSTS else ["dtypes", "device"]
-    return all(seeds[column].nunique() <= 1 for column in same)
-
-
 def history(run_dir: Path) -> pd.DataFrame:
     """Every scalar a trial logged, in order, as columns name, step and value. The
     step is NaN for a stage after training. Includes the runs it was resumed from."""
@@ -106,29 +97,17 @@ def _events(run_dir: Path) -> pd.DataFrame:
     return pd.concat([earlier, table], ignore_index=True)
 
 
-def _last_benchmark(events: pd.DataFrame) -> pd.DataFrame:
-    """Drops the costs from before the last benchmark, which may be of another model on
-    another device."""
-    starts = events.index[events["name"] == MEASURED_ON]
-    if len(starts) == 0:
-        return events
-    is_cost = events["name"].str.startswith("benchmark/")
-    return events.drop(events.index[is_cost & (events.index < starts[-1])])
-
-
 def _measured_on(events: pd.DataFrame) -> dict[str, str | None]:
     """The device and dtypes of the trial's last benchmark."""
-    benchmark = events[events["name"].str.startswith("benchmark/")]
-    if len(benchmark) == 0:
-        return {"device": None, "dtypes": None}
-    first, last = benchmark.iloc[0], benchmark.iloc[-1]
+    recorded = events[events["name"] == MEASURED_ON]
+    if len(recorded) == 0:
+        has_costs = any(events["name"].str.startswith("benchmark/"))
+        return {"device": "unknown device" if has_costs else None, "dtypes": None}
+    last = recorded.iloc[-1]
+    device, _, dtypes = last["value"].partition(", ")
     # Of the run that measured it: a resumed trial may have changed machine
     manifest = json.loads((last["path"] / "manifest.json").read_text())
-    machine = manifest["environment"]
-    gpu, platform = machine["cuda_device"], machine["platform"]
-    if first["name"] != MEASURED_ON:
-        return {"device": f"{gpu or platform} (assumed)", "dtypes": None}
-    device, _, dtypes = first["value"].partition(", ")
+    gpu, platform = (manifest["environment"][k] for k in ("cuda_device", "platform"))
     # The manifest names only the first GPU
     named = gpu if device == "cuda:0" else f"{device} ({platform})"
     return {"device": named, "dtypes": dtypes}
@@ -136,7 +115,7 @@ def _measured_on(events: pd.DataFrame) -> dict[str, str | None]:
 
 def _trial(root: Path, run: str) -> dict[str, Setting | Path | None]:
     run_dir = root / run
-    events = _last_benchmark(_events(run_dir))
+    events = _events(run_dir)
     scalars = _scalars(events)
     missing = [p.as_posix() for p in _ancestors(run_dir) if not _has_run(p)]
     row: dict[str, Setting | Path | None] = {

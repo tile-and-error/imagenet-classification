@@ -150,13 +150,14 @@ def test_page_shows_each_cost_and_names_the_missing_ones(
         file = f"quality_vs_cost_{cost}.png"
         assert index.with_name(file).exists() == drawn
         assert (f'<img src="{file}"' in page) == drawn
-        assert (f"<h3>{cost}</h3>\n<p>Skipped: no trial" in page) != drawn
+        assert (f"<h3>{cost}</h3>\n<p>Skipped: no configuration" in page) != drawn
     assert "Two trials have the same student if" in page
     figure = quality_vs_cost(load_trials(students))["params_m"]
     assert isinstance(figure, Figure)
     assert (
         figure.axes[0].get_title()
-        == "e1 (1 configuration without this cost or a score not drawn)"
+        == "e1 (1 configuration not drawn, without a score and a single value of "
+        "this cost (see dtypes in results))"
     )
 
 
@@ -239,8 +240,7 @@ def test_an_edited_list_deletes_nothing_else(tmp_path: Path) -> None:
         ("cuda:0, float32", "L40", "L40", "float32"),
         ("cpu, float32, qint8", "L40", "cpu (Linux)", "float32, qint8"),
         ("cuda:1, float32", "L40", "cuda:1 (Linux)", "float32"),
-        (None, "L40", "L40 (assumed)", None),  # an older run
-        (None, None, "Linux (assumed)", None),
+        (None, "L40", "unknown device", None),
     ],
 )
 def test_costs_name_what_they_were_measured_on(
@@ -297,48 +297,35 @@ def test_seeds_measured_differently_have_no_single_cost(tmp_path: Path) -> None:
     assert points["cost"].isna().tolist() == [True]
 
 
-def test_old_and_new_runs_are_drawn_apart(tmp_path: Path) -> None:
-    cost = DENSE | {"latency_ms_median": 2.0}
-    write_trial(tmp_path / "e1/t0/t000_s0", [0.5], cost=cost, gpu="L40")
-    new = tmp_path / "e1/t0/t001_s0"
-    on = "cuda:0, float32"
-    write_trial(new, [0.6], weight=0.0, cost=cost, measured_on=on, gpu="L40")
-    write_trial(tmp_path / "e1/t0/t002_s0", [0.7], weight=1.0)  # not benchmarked
-    latency = quality_vs_cost(load_trials(tmp_path))["latency_ms_median"]
-    assert isinstance(latency, Figure)
-    note = " (1 configuration without this cost or a score not drawn)"
-    assert [ax.get_title() for ax in latency.axes] == [
-        f"e1 on L40 (assumed){note}",
-        f"e1 on L40{note}",
-    ]
+def test_a_plot_without_a_single_cost_says_so(tmp_path: Path) -> None:
+    # The seeds of e1 differ in dtypes and device; e2 has one seed
+    def write(run: str, on: str, gpu: str, *, seed: int = 0) -> None:
+        cost = DENSE | {"latency_ms_median": 2.0}
+        path, name = tmp_path / "runs" / run, run.split("/")[0]
+        write_trial(
+            path, [0.5], name=name, seed=seed, cost=cost, measured_on=on, gpu=gpu
+        )
+
+    write("e1/t0/t000_s0", "cuda:0, float32", "L40")
+    write("e1/t0/t000_s1", "cuda:0, float16", "A100", seed=1)
+    needed = "a score and a single value of this cost (see dtypes in results)"
+    page = build_report(tmp_path / "runs", tmp_path / "reports/x").read_text()
+    for cost in ("latency_ms_median", "params_m"):
+        skipped = f"<p>Skipped: no configuration has {needed}.</p>"
+        assert f"<h3>{cost}</h3>\n{skipped}" in page
+
+    write("e2/t0/t000_s0", "cuda:0, float32", "L40")
+    page = build_report(tmp_path / "runs", tmp_path / "reports/x").read_text()
+    assert f"No configuration of these has {needed}: params_m (e1)" in page
+    assert "latency_ms_median (e1 on L40, e1 on A100)" in page
 
 
-def test_only_the_last_benchmark_of_a_trial_counts(tmp_path: Path) -> None:
+def test_a_resumed_trial_names_the_gpu_that_measured_it(tmp_path: Path) -> None:
     first, second = tmp_path / "e1/t0/t000_s0", tmp_path / "e1/t1/t000_s0"
-    on = "cuda:0, float32"
-    cost = DENSE | {"peak_mem_mb_b1": 100.0}
-    stopped = "interrupted"
-    write_trial(first, [0.5], cost=cost, measured_on=on, gpu="L40", status=stopped)
+    on, stopped = "cuda:0, float32", "interrupted"
+    write_trial(first, [0.5], cost=DENSE, measured_on=on, gpu="L40", status=stopped)
     write_trial(second, [0.6], first_epoch=1, resumed_from=first, gpu="A100")
-    (row,) = load_trials(tmp_path).to_dict("records")
-    assert (row["device"], row["benchmark/peak_mem_mb_b1"]) == ("L40", 100.0)
-
-    on = "cpu, qint8"
-    third = tmp_path / "e1/t2/t000_s0"
-    cost = {"size_mb": 11.0}
-    write_trial(
-        third,
-        [0.6],
-        resumed_from=first,
-        first_epoch=1,
-        cost=cost,
-        gpu="A100",
-        measured_on=on,
-    )
-    row = load_trials(tmp_path).set_index("run").loc["e1/t2/t000_s0"]
-    assert (row["device"], row["dtypes"]) == ("cpu (Linux)", "qint8")
-    assert row["benchmark/size_mb"] == 11.0
-    assert pd.isna(row["benchmark/peak_mem_mb_b1"])  # the GPU's
+    assert list(load_trials(tmp_path)["device"]) == ["L40"]
 
 
 @pytest.mark.parametrize("name", ["written_files.txt", "index.html"])
@@ -366,12 +353,14 @@ def test_a_list_that_is_not_utf8_deletes_only_the_names_it_holds(
     write_trial(tmp_path / "runs/e1/t0/t000_s0", [0.5])
     report = tmp_path / "reports/x"
     build_report(tmp_path / "runs", report)
-    # How other ways to decode the line below would read it, or split it at 0x85
-    kept = [report / name for name in ("a\ufffdb.csv", "ab.csv", "b.csv")]
+    # How other ways to decode or split the lines below would read them
+    kept = [report / name for name in ("a\ufffdb.csv", "ab.csv", "b.csv", "c.csv")]
     for path in [*kept, report / "stale.csv"]:
         path.write_text("mine")
-    (report / "written_files.txt").write_bytes(b"a\x85b.csv\nstale.csv\n")
+    (report / "written_files.txt").write_bytes(
+        b"a\x85b.csv\nstale.csv\n" + "a\u2028c.csv\n".encode()
+    )
     build_report(tmp_path / "runs", report)
-    assert [path.read_text() for path in kept] == ["mine"] * 3
+    assert [path.read_text() for path in kept] == ["mine"] * 4
     assert not (report / "stale.csv").exists()
     assert "results_e1.csv" in (report / "written_files.txt").read_text()

@@ -149,7 +149,7 @@ def _replace_files(report: Path, files: dict[str, Figure | pd.DataFrame]) -> Non
     if listing.is_file():
         # Bytes that are not UTF-8 are kept as they are, so they match no other name
         text = listing.read_text(encoding="utf-8", errors="surrogateescape")
-        listed = text.splitlines()
+        listed = text.split("\n")  # splitlines would also split at U+2028
         for path in list(report.iterdir()):
             ours = path.name in listed and path.suffix in (".csv", ".png")
             if ours and (path.is_file() or path.is_symlink()):

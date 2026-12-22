@@ -15,7 +15,6 @@ from matplotlib.figure import Figure, SubFigure
 from experiments.pipeline.report.trials import (
     EXACT_COSTS,
     history,
-    one_value,
     same_student,
     varying_settings,
 )
@@ -31,17 +30,19 @@ COSTS = {  # benchmark metric -> axis label
     "peak_mem_mb_best": "peak GPU memory at the fastest batch size (MB)",
 }
 
+# To be drawn against a cost
+NEEDED = "a score and a single value of this cost (see dtypes in results)"
+
 
 def results(trials: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Final metrics of each configuration: mean and sample standard deviation over
     seeds (none for one seed). An "n" column appears if some seeds lack a metric. One
     table per experiment.
 
-    `device` and `dtypes` are what the costs were measured on, and the dtypes of the
-    weights. Older runs did not record them: their device is that of the machine, marked
-    "(assumed)", and their dtypes are blank. A cost is blank if the seeds were measured
-    at different dtypes or, unless it is parameters, size or FLOPs, on different
-    devices."""
+    `device` is what the costs were measured on, and `dtypes` those of the weights. A
+    cost is blank if its seeds differ in dtypes or, unless it is parameters, size or
+    FLOPs, in device. Those three are averaged over seeds with and without recorded
+    dtypes."""
     experiments = trials.groupby("name", sort=False)
     return {str(name): results_table(group) for name, group in experiments}
 
@@ -53,13 +54,17 @@ def results_table(trials: pd.DataFrame) -> pd.DataFrame:
     cost = [column for column in measured if column.startswith("benchmark/")]
     settings = varying_settings(trials)
     rows = []
+    exact = [f"benchmark/{metric}" for metric in EXACT_COSTS]
     for _, seeds in trials.groupby("config", sort=False):
         first = seeds.iloc[0]
+        same_dtypes = seeds["dtypes"].nunique() <= 1
+        same_device = seeds["device"].nunique() <= 1
         row = {"name": first["name"], **first[settings]}
         row |= {"seeds": len(seeds), "epochs": first["epochs"], "smoke": first["smoke"]}
         for metric in quality + cost:
             values = seeds[metric]
-            if metric in cost and not one_value(seeds, metric.split("/")[1]):
+            comparable = same_dtypes and (same_device or metric in exact)
+            if metric in cost and not comparable:
                 values = values.iloc[:0]
             row[f"{metric} mean"] = values.mean()
             row[f"{metric} std"] = values.std()
@@ -136,11 +141,7 @@ def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
     optimizer, scheduler, objective, training and models that are not deployed. A
     quantised or pruned version therefore counts as another student, whether the
     deployed model, a callback or the recipe sets it. A configuration whose seeds were
-    measured at different dtypes has no single cost, so it is not drawn.
-
-    Older runs did not record what they were measured on. Their device is that of the
-    machine, marked "(assumed)", so their timings are never pooled with those of newer
-    runs."""
+    measured at different dtypes has no single cost, so it is not drawn."""
     objective = ["objective.metric", "objective.goal"]
     if not set(objective) <= set(trials.columns):  # only runs without settings
         return {"Skipped": "No trial recorded its objective."}
@@ -162,7 +163,7 @@ def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
                 else:
                     plots.append((title, metric, goal, group, points))
         if len(plots) == 0:
-            output[cost] = "Skipped: no trial has both this cost and a score."
+            output[cost] = f"Skipped: no configuration has {NEEDED}."
             continue
         if len(unmeasured) > 0:
             empty.append(f"{cost} ({', '.join(unmeasured)})")
@@ -173,12 +174,12 @@ def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
             missing = points["cost"].isna().sum()
             if missing > 0:
                 left_out = plural(missing, "configuration")
-                title += f" ({left_out} without this cost or a score not drawn)"
+                title += f" ({left_out} not drawn, without {NEEDED})"
             ax.set(title=title, xlabel=label, ylabel=metric)
         output[cost] = figure
     if len(empty) > 0:
         output["Experiments not drawn"] = (
-            f"No trial of these has both the cost and a score: {'; '.join(empty)}."
+            f"No configuration of these has {NEEDED}: {'; '.join(empty)}."
         )
     return output
 
@@ -202,7 +203,8 @@ def cost_points(
     rows = {}
     for config, group in pooled.groupby("config", sort=False):
         scores = trials.loc[trials["config"] == config, quality]
-        known = scores.count() > 0 and one_value(group, cost)
+        dtypes = trials.loc[trials["config"] == config, "dtypes"]
+        known = scores.count() > 0 and dtypes.nunique() <= 1
         cost_or_nan = group["cost"].median() if known else float("nan")
         rows[config] = {
             "mean": scores.mean(),

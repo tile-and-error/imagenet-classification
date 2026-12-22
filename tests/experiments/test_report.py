@@ -57,7 +57,7 @@ def write_trial(
     gpu: str | None = None,
 ) -> None:
     """A run folder as a real trial leaves it, with one validation per epoch. Without
-    `measured_on`, its costs are those of an older run."""
+    `measured_on`, its costs are of an unknown device."""
     raw = yaml.safe_load(CONFIG)
     raw["name"], raw["training"]["max_steps"] = name, max_steps
     raw["losses"]["kd"]["params"]["weight"] = weight
