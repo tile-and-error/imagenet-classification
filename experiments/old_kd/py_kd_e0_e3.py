@@ -3,8 +3,8 @@
 The same runs, in the same order, as kd_e0_e3.ipynb (whose markdown explains each
 experiment; kd_plan_E0-E3.md gives the reasoning). From the repository root:
 
-    python -u experiments/kd/py_kd_e0_e3.py                # full on CUDA, else local
-    python -u experiments/kd/py_kd_e0_e3.py --mode smoke   # a few-minute wiring check
+    python -u experiments/old_kd/py_kd_e0_e3.py  # full on CUDA, else local
+    python -u experiments/old_kd/py_kd_e0_e3.py --mode smoke  # a quick wiring check
 
 Everything printed is also saved: every table as CSV and every plot as PNG, in
 runs/<mode>/<dataset>/<split>/report/, next to the run folders. A completed run is
@@ -31,7 +31,7 @@ from matplotlib.figure import Figure  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from experiments.kd.parts import (  # noqa: E402
+from experiments.old_kd.parts import (  # noqa: E402
     DIST,
     DKD,
     FAST,

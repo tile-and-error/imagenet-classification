@@ -1,7 +1,7 @@
 """E1: logit KD, T x alpha x {plain, class-weighted}, with the teacher variant E0
 chose. Needs e0.py. From the repository root:
 
-    python -u experiments/kd/e1.py [--mode smoke|local|full]
+    python -u experiments/old_kd/e1.py [--mode smoke|local|full]
 """
 
 import sys
@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from experiments.kd import common, parts  # noqa: E402
+from experiments.old_kd import common, parts  # noqa: E402
 
 
 def e1(ctx: common.Ctx) -> None:

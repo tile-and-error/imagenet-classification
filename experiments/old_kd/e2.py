@@ -1,14 +1,14 @@
 """E2: swap the logit loss: the best E1 setting vs DKD vs DIST. Needs e0.py and
 e1.py. From the repository root:
 
-    python -u experiments/kd/e2.py [--mode smoke|local|full]
+    python -u experiments/old_kd/e2.py [--mode smoke|local|full]
 """
 
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from experiments.kd import common, parts  # noqa: E402
+from experiments.old_kd import common, parts  # noqa: E402
 
 
 def e2(ctx: common.Ctx) -> None:

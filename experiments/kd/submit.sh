@@ -1,16 +1,22 @@
 #!/bin/bash
-# Queues the KD stages as separate jobs, each starting only once the one before it
-# has finished successfully. From the repository root:
-#     bash experiments/kd/submit.sh            # e0 e1 e2 e3
-#     bash experiments/kd/submit.sh e2 e3      # just these, e.g. after e1 is done
+# Queues one job per experiment on the cluster, through kudu. Run e1 first: e2-e4 need
+# its best setting written into their files.
+#     bash experiments/kd/submit.sh smoke
+#     bash experiments/kd/submit.sh e2 e3 e4
 set -euo pipefail
+: "${1:?usage: submit.sh smoke|e1 [e2 ...]}"
 
-stages=("$@")
-[ ${#stages[@]} -eq 0 ] && stages=(e0 e1 e2 e3)
-previous=""
-for stage in "${stages[@]}"; do
-    dependency=${previous:+--dependency=afterok:$previous}
-    previous=$(sbatch --parsable --job-name="kd-$stage" $dependency \
-        experiments/kd/kd.sbatch "$stage")
-    echo "$stage: job $previous${dependency:+ (after ${dependency#*:})}"
+# Folders in your home directory on kudu
+repo=imagenet-classification
+runs=imagenet-classification-runs
+
+# One connection for every job, so at most one password prompt
+ssh kudu bash -ls <<REMOTE
+set -e
+cd ~/$repo
+mkdir -p ~/$runs/logs
+for name in $*; do
+    sbatch --job-name="kd-\$name" --output="\$HOME/$runs/logs/%x_%j.out" \
+        --error="\$HOME/$runs/logs/%x_%j.err" experiments/kd/kd.sbatch "\$name"
 done
+REMOTE

@@ -37,6 +37,7 @@ htmlcov/
 
 # Downloaded datasets and temporary shard downloads
 data*/
+!experiments/utils/data/
 _download/
 
 .DS_Store

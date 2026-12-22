@@ -23,7 +23,7 @@ from pathlib import Path
 import pandas as pd
 import torch
 
-from experiments.kd.parts import (
+from experiments.old_kd.parts import (
     FAST,
     LOCAL,
     LOCAL_FAST,

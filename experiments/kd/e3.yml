@@ -1,0 +1,96 @@
+# E3: embedding KD. Does matching the teacher's features help, alone or on top of the
+# logit loss, and can it train a student with no labels at all?
+# run.py holds the rows to try, experiments/utils the factories.
+# As written: CE + cos.
+# First set E1's best: kd.T and kd.class_weighted here, the weights in run.py's ROWS.
+# In the row without labels the student's own logits are untrained: read probe_bal_acc.
+schema_version: 1
+name: e3_embedding_kd
+seeds: [0] # sweep: ranks settings only; confirm the best with [0, 1, 2]
+
+models:
+  student: # make_student(*, name): normalise, then resnet18 or vit_ti
+    inputs: [inputs.image]
+    outputs: [logits, embed]
+    deploy: true
+    params:
+      name: resnet18
+  teacher: # make_teacher(*, name, variant): resize to 224, normalise, pretrained net
+    inputs: [inputs.image] # the same augmented view as the student
+    outputs: [logits, embed]
+    frozen: true
+    params:
+      name: resnet50
+      variant: logits # logits, linear or mlp: set to the one E0 chooses
+  projector: # Linear + LayerNorm: student -> teacher embedding space
+    inputs: [student.embed]
+    outputs: [embed]
+    params:
+      in_dim: 512 # resnet18's embed; vit_ti's is 192
+      out_dim: 2048 # resnet50's embed
+  probe: # Linear on the detached embedding: its loss never trains the student
+    inputs: [student.embed]
+    outputs: [logits]
+    params:
+      in_features: 512
+
+losses:
+  ce: # class-weighted cross-entropy ("other" is most of the data)
+    inputs: [student.logits, targets.class]
+    params:
+      weight: 1.0
+  kd: # make_kd(*, T, class_weighted) -> KD; reads the labels only if class-weighted
+    inputs: [student.logits, teacher.logits, targets.class]
+    params:
+      weight: 0.0 # 0 leaves the loss out
+      T: 4.0
+      class_weighted: false
+  cos: # EmbedCos: 1 - cosine similarity
+    inputs: [projector.embed, teacher.embed]
+    params:
+      weight: 1.0
+  mse: # EmbedMSE, on the teacher embedding standardised with its train-set statistics
+    inputs: [projector.embed, teacher.embed]
+    params:
+      weight: 0.0
+      teacher: resnet50 # whose statistics to use
+  probe_ce: # class-weighted cross-entropy, training the probe only
+    inputs: [probe.logits, targets.class]
+    params:
+      weight: 1.0
+
+metrics:
+  bal_acc: # macro recall: always predicting "other" scores only 1/11
+    inputs: [student.logits, targets.class]
+  macro_f1:
+    inputs: [student.logits, targets.class]
+  top1:
+    inputs: [student.logits, targets.class]
+  probe_bal_acc: # embedding quality, comparable across every row
+    inputs: [probe.logits, targets.class]
+  embed_cos: # should rise during training
+    inputs: [projector.embed, teacher.embed]
+
+optimizer: # make_optimizer(parameters, *, name, lr, weight_decay)
+  params:
+    name: sgd # momentum 0.9, Nesterov; or adamw
+    lr: 0.1
+    weight_decay: 5.0e-4
+
+scheduler: # make_scheduler(optimizer, *, schedule, total_steps, warmup_steps)
+  interval: step
+  params:
+    schedule: one_cycle # peak lr = 2 * lr; use cosine to confirm
+    total_steps: 1700 # 25 epochs x 68 batches (17,500 images, batch 256)
+    warmup_steps: 340 # 5 epochs; cosine only
+
+objective:
+  metric: val/probe_bal_acc # the one score that is fair to cos_only
+  goal: max
+
+training:
+  max_epochs: 25 # confirm on 100, with total_steps 6800
+
+recipe:
+  - fit: {train_split: train, val_split: val}
+  - evaluate: {weights: fit.last, split: val} # test is kept for the final run

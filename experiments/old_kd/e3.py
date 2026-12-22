@@ -1,7 +1,7 @@
 """E3: embedding KD, alone and added to the best E2 logit loss. Needs e0.py, e1.py
 and e2.py. From the repository root:
 
-    python -u experiments/kd/e3.py [--mode smoke|local|full]
+    python -u experiments/old_kd/e3.py [--mode smoke|local|full]
 """
 
 import sys
@@ -13,7 +13,7 @@ import pandas as pd
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from experiments.kd import common, parts  # noqa: E402
+from experiments.old_kd import common, parts  # noqa: E402
 
 
 def e3(ctx: common.Ctx) -> None:

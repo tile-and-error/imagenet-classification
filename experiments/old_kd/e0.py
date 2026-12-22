@@ -2,8 +2,8 @@
 teacher variant teaches best. Run first: E1-E3 use its choices. From the repository
 root:
 
-    python -u experiments/kd/e0.py                # full on CUDA, else local
-    python -u experiments/kd/e0.py --mode smoke   # a few-minute wiring check
+    python -u experiments/old_kd/e0.py                # full on CUDA, else local
+    python -u experiments/old_kd/e0.py --mode smoke   # a few-minute wiring check
 
 kd_e0_e3.ipynb explains each experiment; kd_plan_E0-E3.md gives the reasoning.
 """
@@ -16,7 +16,7 @@ import pandas as pd
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from experiments.kd import common, parts  # noqa: E402
+from experiments.old_kd import common, parts  # noqa: E402
 from lwfm.core.graph import ExecutionGraph  # noqa: E402
 from lwfm.loss.losses import LossComposer  # noqa: E402
 

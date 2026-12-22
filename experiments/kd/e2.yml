@@ -1,0 +1,83 @@
+# E2: swap the logit loss. Is DKD or DIST better than E1's best KD, with everything
+# else unchanged? run.py holds the rows to try, experiments/utils the factories.
+# First set E1's best: kd.T and kd.class_weighted here, the weights in run.py's ROWS.
+schema_version: 1
+name: e2_logit_losses
+seeds: [0] # sweep: ranks settings only; confirm the best with [0, 1, 2]
+
+models:
+  student: # make_student(*, name): normalise, then resnet18 or vit_ti
+    inputs: [inputs.image]
+    outputs: [logits, embed]
+    deploy: true
+    params:
+      name: resnet18
+  teacher: # make_teacher(*, name, variant): resize to 224, normalise, pretrained net
+    inputs: [inputs.image] # the same augmented view as the student
+    outputs: [logits, embed]
+    frozen: true
+    params:
+      name: resnet50
+      variant: logits # logits, linear or mlp: set to the one E0 chooses
+
+losses:
+  ce: # class-weighted cross-entropy ("other" is most of the data)
+    inputs: [student.logits, targets.class]
+    params:
+      weight: 0.1 # 1 - alpha with KD; 1.0 with DKD or DIST
+  kd: # make_kd(*, T, class_weighted) -> KD; reads the labels only if class-weighted
+    inputs: [student.logits, teacher.logits, targets.class]
+    params:
+      weight: 0.9 # alpha
+      T: 4.0
+      class_weighted: false
+  dkd: # DKD: target-class and non-target-class KL, weighted separately
+    inputs: [student.logits, teacher.logits, targets.class]
+    params:
+      weight: 0.0 # 0 leaves the loss out
+      alpha: 0.5 # target-class term
+      beta: 0.5 # non-target-class term
+  dist: # DIST: matches correlations rather than exact probabilities
+    inputs: [student.logits, teacher.logits]
+    params:
+      weight: 0.0
+      beta: 1.0 # across classes, per image
+      gamma: 1.0 # across images, per class
+
+metrics:
+  bal_acc: # macro recall: always predicting "other" scores only 1/11
+    inputs: [student.logits, targets.class]
+  macro_f1:
+    inputs: [student.logits, targets.class]
+  top1:
+    inputs: [student.logits, targets.class]
+
+optimizer: # make_optimizer(parameters, *, name, lr, weight_decay)
+  params:
+    name: sgd # momentum 0.9, Nesterov; or adamw
+    lr: 0.1
+    weight_decay: 5.0e-4
+
+scheduler: # make_scheduler(optimizer, *, schedule, total_steps, warmup_steps)
+  interval: step
+  params:
+    schedule: one_cycle # peak lr = 2 * lr; use cosine to confirm
+    total_steps: 1700 # 25 epochs x 68 batches (17,500 images, batch 256)
+    warmup_steps: 340 # 5 epochs; cosine only
+
+callbacks:
+  # NOT APPLIED YET: the builder ignores callbacks, so DKD starts at full weight
+  dkd_ramp: # raises DKD's weight from 0 over the first 20 epochs; DKD rows only
+    params:
+      ramp_steps: 1360 # 20 epochs x 68 batches
+
+objective:
+  metric: val/bal_acc
+  goal: max
+
+training:
+  max_epochs: 25 # confirm on 100, with total_steps 6800
+
+recipe:
+  - fit: {train_split: train, val_split: val}
+  - evaluate: {weights: fit.last, split: val} # test is kept for the final run

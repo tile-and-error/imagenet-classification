@@ -3,8 +3,8 @@
 Run it once, where there is internet access (e.g. the cluster's login node), before
 submitting a batch job. From the repository root:
 
-    python experiments/kd/check_teachers.py            # every teacher in parts.TEACHERS
-    python experiments/kd/check_teachers.py resnet50   # only these
+    python experiments/old_kd/check_teachers.py            # all of parts.TEACHERS
+    python experiments/old_kd/check_teachers.py resnet50   # only these
 
 For each teacher it:
 1. builds it, which downloads its weights (and DINOv2's code) into the torch cache, so
@@ -28,7 +28,7 @@ from torchvision.transforms.v2.functional import to_dtype
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from experiments.kd.parts import (  # noqa: E402
+from experiments.old_kd.parts import (  # noqa: E402
     TEACHERS,
     pick_device,
     teacher_model,
