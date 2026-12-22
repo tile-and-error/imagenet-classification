@@ -16,3 +16,5 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-09 | T-13 | `builder.py:341` | an `ema_of` node has no inputs of its own, so the benchmark check would refuse it | when `ema_of` is built |
 | R-10 | T-13 | `PROMPT.md` Traps | `benchmark` now works; remove it from the list | ask the user |
 | R-11 | T-12 | `experiments/utils/data/images.py:37-44` | docstring should add: the order is shared only while nothing else in the main process draws from `random` | T-28 |
+| R-12 | T-06 | `report/__main__.py:111,118` | experiments `a/b` and `a_b` write the same CSV, and `#`, `?` or `%` in a name breaks its link | T-10 |
+| R-13 | T-06 | `report/__main__.py:59` | CSVs from an earlier report stay in the folder; delete old outputs first | T-10 |
