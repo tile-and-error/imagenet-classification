@@ -3,20 +3,29 @@
     python -m experiments.pipeline.run classification --sweep e1_logit_kd
     python -m experiments.pipeline.run classification  # the YAML as written
     python -m experiments.pipeline.run smoke/classification --sweep smoke
+    python -m experiments.pipeline.run --resume <name>/<time>/t<row>_s<seed>
 
-Each trial writes to runs/<name>[_<sweep>]/<time>/t<row>_s<seed>/.
+Each trial writes to runs/<name>[_<sweep>]/<time>/t<row>_s<seed>/. --resume carries on
+one that stopped, in a new <time> folder, with the settings and seed it recorded. The
+data are not recorded: they come from `make_data` and the split's files in data/, so
+resume with both as they were.
 """
 
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
 from pathlib import Path
 
 from experiments.pipeline.sweeps import SWEEPS, Sweep
 from experiments.utils.data.images import ImageData
 from experiments.utils.data.splits import make_split
-from experiments.utils.runner import load_config, run_config
+from experiments.utils.runner import load_config, resume_trial, run_config
 from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.hyperparameters import HyperParameters, HyperparameterTable
+
+HERE = Path(__file__).parent
+TASKS = sorted(
+    path.relative_to(HERE).with_suffix("").as_posix() for path in HERE.rglob("*.yml")
+)
 
 
 def for_sweep(config: ExperimentConfig, name: str, sweep: Sweep) -> ExperimentConfig:
@@ -92,26 +101,51 @@ def drop_unused(
     return ExperimentConfig.model_validate(raw)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = ArgumentParser(description="Run the pipeline on one task.")
-    parser.add_argument("task", help="a YAML file here, without .yml")
-    parser.add_argument("--sweep", choices=SWEEPS, help="default: the YAML as written")
-    args = parser.parse_args(argv)
-
-    config = load_config(Path(__file__).parent / f"{args.task}.yml")
-    rows = None
-    if args.sweep is not None:
-        sweep = SWEEPS[args.sweep]
-        config, rows = for_sweep(config, args.sweep, sweep), sweep.rows
-    check_mse_teacher(config, rows)
+def make_data() -> ImageData:
     split = make_split(  # 10 named classes, and 40 more merged into "other"
         "tiny-imagenet",
         keep=[f"{i:03d}" for i in range(10)],
         num_other=40,
         train_fraction=0.7,
     )
-    data = ImageData("tiny-imagenet", split)
-    run_config(drop_unused(config, rows), data, rows)
+    return ImageData("tiny-imagenet", split)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> Namespace:
+    """Exits on bad arguments. submit.sh also calls this, before it queues a job."""
+    parser = ArgumentParser(description="Run the pipeline on one task.")
+    parser.add_argument("task", nargs="?", choices=TASKS, help="a YAML file here")
+    parser.add_argument("--sweep", choices=SWEEPS, help="default: the YAML as written")
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        metavar="TRIAL",
+        help="a stopped trial's folder in runs/. Its data are not recorded, so "
+        "make_data must be unchanged. On a GPU, one stopped in evaluate "
+        "can't resume yet (R-05)",
+    )
+    args = parser.parse_args(argv)
+    if args.resume is not None:
+        if args.task is not None or args.sweep is not None:
+            parser.error("--resume takes no task or sweep: the trial recorded them")
+    elif args.task is None:
+        parser.error("give a task, or a trial to --resume")
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.resume is not None:
+        resume_trial(args.resume, make_data())
+        return
+
+    config = load_config(HERE / f"{args.task}.yml")
+    rows = None
+    if args.sweep is not None:
+        sweep = SWEEPS[args.sweep]
+        config, rows = for_sweep(config, args.sweep, sweep), sweep.rows
+    check_mse_teacher(config, rows)
+    run_config(drop_unused(config, rows), make_data(), rows)
 
 
 if __name__ == "__main__":

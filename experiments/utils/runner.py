@@ -4,9 +4,12 @@ that entry's `params`; add a model, loss or metric by adding it here."""
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
 import yaml
 from torch import nn
+from torch.optim import Optimizer
+from torch.optim.lr_scheduler import LRScheduler
 from torchmetrics import Metric
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score
 from torchmetrics.regression import CosineSimilarity
@@ -21,6 +24,7 @@ from experiments.utils.training.optim import make_optimizer, make_scheduler
 from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.hyperparameters import HyperParameters, HyperparameterTable
+from lwfm.orchestration.runcontext import RunRecord
 from lwfm.techniques.distillation import DIST, DKD, EmbedCos
 
 
@@ -70,19 +74,48 @@ def load_config(path: Path) -> ExperimentConfig:
     return ExperimentConfig.model_validate(yaml.safe_load(path.read_text()))
 
 
+class Setup(TypedDict):
+    data_module: ImageData
+    model_factories: Mapping[str, Callable[..., nn.Module]]
+    loss_factories: Mapping[str, Callable[..., nn.Module]]
+    metric_factories: Mapping[str, Callable[..., Metric]]
+    optimizer_factory: Callable[..., Optimizer]
+    scheduler_factory: Callable[..., LRScheduler]
+    device: str
+    sinks: list[str]
+    output_root: Path
+
+
+def _setup(config: ExperimentConfig, data: ImageData) -> Setup:
+    """What a trial needs beyond its config, whether new or resumed."""
+    return {
+        "data_module": data,
+        "model_factories": _used(model_factories(data), config.models),
+        "loss_factories": _used(loss_factories(data), config.losses),
+        "metric_factories": _used(metric_factories(data), config.metrics),
+        "optimizer_factory": make_optimizer,
+        "scheduler_factory": make_scheduler,
+        "device": str(pick_device()),
+        "sinks": ["local", "console"],
+        "output_root": RUNS,
+    }
+
+
 def run_config(
     config: ExperimentConfig, data: ImageData, rows: HyperparameterTable | None = None
 ) -> None:
     ExperimentBuilder.build(
         config,
         None if rows is None else HyperParameters(rows),
-        data_module=data,
-        model_factories=_used(model_factories(data), config.models),
-        loss_factories=_used(loss_factories(data), config.losses),
-        metric_factories=_used(metric_factories(data), config.metrics),
-        optimizer_factory=make_optimizer,
-        scheduler_factory=make_scheduler,
-        device=str(pick_device()),
-        sinks=["local", "console"],
-        output_root=RUNS,
+        **_setup(config, data),
     ).run()
+
+
+def resume_trial(trial: Path, data: ImageData) -> None:
+    """Carries on one stopped trial, in a new folder. `trial` is its folder, relative
+    to RUNS. Its config and seed are read from there, but `data` is not recorded: it
+    must be what the trial was started with."""
+    trial_dir = RUNS / trial
+    config = RunRecord.load(trial_dir).config
+    with ExperimentBuilder.resume(trial_dir, **_setup(config, data)) as resumed:
+        resumed.run()

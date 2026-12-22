@@ -1,6 +1,11 @@
-"""The pipeline's sweeps, built (never trained) on a tiny fake dataset, with small
-networks in place of the real ones. Nothing is downloaded."""
+"""The pipeline's sweeps, built on a tiny fake dataset with small networks in place of
+the real ones, and one trial run, interrupted and resumed. Nothing is downloaded. The
+cluster scripts run with stand-ins for ssh, sbatch and the job's python."""
 
+import json
+import shutil
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from copy import copy
 from dataclasses import replace
@@ -23,8 +28,9 @@ from experiments.utils.data.datasets import DATASETS
 from experiments.utils.models import teachers
 from experiments.utils.models.students import STUDENTS
 from experiments.utils.models.teachers import TEACHERS
-from lwfm.core.config import ExperimentConfig
+from lwfm.core.config import BenchmarkStep, ExperimentConfig
 from lwfm.orchestration.experiment import Experiment, Trial
+from lwfm.orchestration.runcontext import RunRecord
 from lwfm.training.trainer import seed_everything
 
 type Launch = Callable[[], None]
@@ -83,19 +89,25 @@ def image_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def build(image_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Build:
-    """Calls a command's main(), and returns the trials it would have run."""
+def runs(image_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Makes the commands use the tiny dataset and networks. Returns the runs folder."""
     spec = replace(DATASETS["tiny-imagenet"], root=image_root)
     monkeypatch.setitem(DATASETS, "tiny-imagenet", spec)
     monkeypatch.setattr(splits, "REPO", tmp_path)  # where manifests are written
     monkeypatch.setattr(runner, "RUNS", tmp_path / "runs")
-    monkeypatch.setattr(teachers, "pick_device", lambda: torch.device("cpu"))
+    for module in (runner, teachers):
+        monkeypatch.setattr(module, "pick_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(images.ImageData, "loader", small_loader)
     for name in STUDENTS:
         monkeypatch.setitem(STUDENTS, name, partial(tiny_student, EMBED[name]))
     for name in TEACHERS:
         monkeypatch.setitem(TEACHERS, name, partial(TinyNet, EMBED[name], 1000))
+    return tmp_path / "runs"
 
+
+@pytest.fixture
+def build(runs: Path, monkeypatch: pytest.MonkeyPatch) -> Build:
+    """Calls a command's main(), and returns the trials it would have run."""
     launched: list[Experiment] = []
     monkeypatch.setattr(
         Experiment, "run", lambda experiment: launched.append(experiment)
@@ -110,9 +122,10 @@ def build(image_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 def settings(config: ExperimentConfig) -> ExperimentConfig:
     """What decides a trial's result. Left out, as the two layouts differ in them:
-    the name; losses with weight 0, which are never built; and callbacks, which the
-    builder ignores (kd/e2.yml lists a DKD ramp that is not applied)."""
-    raw = config.model_dump(exclude={"name", "callbacks"})
+    the name; losses with weight 0, which are never built; callbacks, which the
+    builder ignores (kd/e2.yml lists a DKD ramp that is not applied); and the recipe,
+    which the test compares itself."""
+    raw = config.model_dump(exclude={"name", "callbacks", "recipe"})
     raw["losses"] = {
         n: raw["losses"][n] for n, x in config.losses.items() if x.weight > 0
     }
@@ -145,8 +158,12 @@ def test_sweep_builds_the_same_trials_as_kd(build: Build, old: str, sweep: str) 
     for a, b in zip(before, after, strict=True):
         count += 1
         x, y = a.context, b.context
-        # Models, losses and weights, metrics, optimizer, schedule, budget, recipe
+        # Models, losses and weights, metrics, optimizer, schedule, budget
         assert settings(x.config) == settings(y.config)
+        # The one intended difference: the pipeline then measures the student's cost
+        *recipe, benchmark = y.config.recipe
+        assert recipe == x.config.recipe
+        assert isinstance(benchmark, BenchmarkStep)
         assert (x.seed, x.output_dir.name) == (y.seed, y.output_dir.name)
         assert isinstance(x.data_module, images.ImageData)
         assert isinstance(y.data_module, images.ImageData)
@@ -287,3 +304,185 @@ def test_drop_unused_rejects_an_unknown_address() -> None:
     config = ExperimentConfig.model_validate(yaml.safe_load(CONFIG))
     with pytest.raises(ValueError, match=r"cos\.T"):
         pipeline.drop_unused(config, {"cos.T": [1.0]})
+
+
+# --- running and resuming a trial -----------------------------------------------
+
+
+ROW = {"ce.weight": [0.7], "kd.weight": [0.3], "kd.T": [2.0]}  # none as in the YAML
+ONE_ROW = ["smoke/classification", "--sweep", "one"]
+COSTS = {"benchmark/params_m", "benchmark/size_mb", "benchmark/gflops"}  # not timings
+
+
+def only_trial(runs: Path) -> Path:
+    (trial_dir,) = (runs / "smoke_classification_one").glob("*/t000_s0")
+    return trial_dir
+
+
+def summary(trial_dir: Path) -> dict[str, float]:
+    return json.loads((trial_dir / "summary.json").read_text())
+
+
+def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
+    runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SWEEPS, "one", Sweep(ROW))
+    pipeline.main(ONE_ROW)
+    unbroken = only_trial(runs)
+    assert summary(unbroken).keys() >= {*COSTS, "benchmark/latency_ms_median"}
+
+    # Ctrl-C part-way through the only epoch, of nine batches
+    train_step = TinyNet.forward
+    seen = 0
+
+    def interrupted_step(net: TinyNet, x: Tensor) -> dict[str, Tensor]:
+        nonlocal seen
+        seen += net.training and torch.is_grad_enabled()
+        if seen == 4:
+            raise KeyboardInterrupt
+        return train_step(net, x)
+
+    monkeypatch.setattr(runner, "RUNS", tmp_path / "interrupted")
+    with monkeypatch.context() as patch:
+        patch.setattr(TinyNet, "forward", interrupted_step)
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.main(ONE_ROW)
+    stopped = only_trial(tmp_path / "interrupted")
+    assert RunRecord.load(stopped).completed_stages == []
+    last = torch.load(stopped / "checkpoints/fit/student/last.pt")
+    assert 0 < last["global_step"] < 9
+    # An earlier start time, as the resumed trial may begin within the same second
+    earlier = stopped.parent.rename(stopped.parents[1] / "2000-01-01_00-00-00")
+    pipeline.main(["--resume", f"{earlier.parent.name}/{earlier.name}/t000_s0"])
+
+    shutil.move(earlier, tmp_path / "moved")
+    resumed = only_trial(tmp_path / "interrupted")
+    before, after = RunRecord.load(unbroken), RunRecord.load(resumed)
+    assert after.resumed_from == earlier / "t000_s0"
+    assert after.completed_stages == ["fit", "evaluate", "benchmark"]
+    assert (after.config, after.seed) == (before.config, before.seed)
+    # The same split and batches, so the same weights and scores
+    weights = "checkpoints/fit/student/last_weights.pt"
+    torch.testing.assert_close(
+        torch.load(resumed / weights), torch.load(unbroken / weights), rtol=0, atol=0
+    )
+    scores = {name for name in summary(unbroken) if name.startswith("eval/")}
+    assert len(scores) > 0
+    for name in scores | COSTS:
+        assert summary(resumed)[name] == summary(unbroken)[name]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["classification", "--resume", "a/b/t000_s0"],
+        ["--sweep", "smoke", "--resume", "a/b/t000_s0"],
+    ],
+)
+def test_command_needs_either_a_task_or_a_trial(argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        pipeline.main(argv)
+
+
+# --- cluster scripts ------------------------------------------------------------
+
+
+SCRIPTS = Path(pipeline.__file__).parent
+
+
+def submit(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Runs submit.sh with a "cluster" under `home`. ssh, sbatch and the job's python
+    write what they were given to host, options and command there."""
+    repo, fakes = home / "imagenet-classification", home / "bin"
+    (repo / ".venv/bin").mkdir(parents=True)
+    (repo / ".venv/bin/activate").touch()
+    (repo / "experiments").symlink_to(SCRIPTS.parent)
+    fakes.mkdir()
+    for name, body in {
+        "uv": f'shift 2; exec "{sys.executable}" "$@"',  # uv run python ...
+        "ssh": 'echo "$@" > ~/host; exec bash -s',  # the "remote" shell, here
+        # Options go to a file; the script is run with its arguments, as a job would
+        "sbatch": """while [[ $1 == --* ]]; do echo "$1" >> ~/options; shift; done
+            exec bash "$@" 2> /dev/null""",
+        "python": "[[ $1 == -c ]] || printf '%s\\n' \"$@\" > ~/command",
+    }.items():
+        (fakes / name).write_text(f"#!/bin/bash\n{body}\n")
+        (fakes / name).chmod(0o755)
+    return subprocess.run(
+        ["bash", SCRIPTS / "submit.sh", *args],
+        env={"HOME": str(home), "PATH": f"{fakes}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "job"),
+    [
+        (["classification"], "pipeline-classification"),
+        (
+            ["smoke/classification", "--sweep", "smoke"],
+            "pipeline-smoke-classification-sweep-smoke",
+        ),
+        (
+            ["--resume", "a_b/2026-01-01_00-00-00/t000_s0"],
+            "pipeline-resume-a_b-2026-01-01_00-00-00-t000_s0",
+        ),
+        (["--resume", "it's; $(a) b/t0"], "pipeline-resume-it-s-a-b-t0"),
+    ],
+)
+def test_submit_queues_run_py_with_its_arguments(
+    tmp_path: Path, args: list[str], job: str
+) -> None:
+    runs = tmp_path / "imagenet-classification-runs"
+    if args[0] == "--resume":
+        (runs / args[1]).mkdir(parents=True)
+        (runs / args[1] / "experiment.json").touch()
+
+    result = submit(tmp_path, args)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "host").read_text() == "kudu bash -ls\n"
+    assert (runs / "logs").is_dir()
+    assert (tmp_path / "options").read_text().splitlines() == [
+        f"--job-name={job}",
+        f"--output={runs}/logs/%x_%j.out",
+        f"--error={runs}/logs/%x_%j.err",
+    ]
+    command = ["-u", "-m", "experiments.pipeline.run", *args]
+    assert (tmp_path / "command").read_text().splitlines() == command
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ([], "give a task"),
+        (["clasification", "--sweep", "smoke"], "invalid choice: 'clasification'"),
+        (["smoke/classification.yml"], "invalid choice"),
+        (["classification", "--sweep", "e1"], "invalid choice: 'e1'"),
+        (["classification", "--sweep"], "expected one argument"),
+        (["classification", "e2", "--sweep", "smoke"], "unrecognized arguments: e2"),
+    ],
+)
+def test_submit_stops_at_bad_arguments(
+    tmp_path: Path, args: list[str], message: str
+) -> None:
+    result = submit(tmp_path, args)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert not (tmp_path / "host").exists()  # never reached the cluster
+
+
+def test_submit_help_queues_nothing(tmp_path: Path) -> None:
+    result = submit(tmp_path, ["-h"])
+    assert result.returncode == 0
+    assert "--resume" in result.stdout
+    assert not (tmp_path / "host").exists()
+
+
+def test_submit_does_not_queue_a_missing_trial(tmp_path: Path) -> None:
+    result = submit(tmp_path, ["--resume", "a/b/t000_s0"])
+    assert result.returncode != 0
+    assert "no trial to resume" in result.stderr
+    assert not (tmp_path / "options").exists()
