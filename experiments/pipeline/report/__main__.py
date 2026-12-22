@@ -63,6 +63,7 @@ def build_report(runs: Path, report: Path, *, smoke: bool = False) -> Path:
     sections = [_section(name, trials, title, files) for name in OUTPUTS]
     _replace_files(report, files)  # last, so a failed output leaves the old report
     index = report / "index.html"
+    index.unlink(missing_ok=True)  # if it is a link, writing would change its target
     index.write_text(
         f"""<!doctype html>
 <meta charset="utf-8">
@@ -145,17 +146,19 @@ def _replace_files(report: Path, files: dict[str, Figure | pd.DataFrame]) -> Non
     these. Only looks inside the folder, as the list may have been edited."""
     report.mkdir(parents=True, exist_ok=True)
     listing = report / LISTING
-    if listing.exists():
-        listed = listing.read_text().splitlines()
+    if listing.is_file():
+        # Bytes that are not UTF-8 are kept as they are, so they match no other name
+        text = listing.read_text(encoding="utf-8", errors="surrogateescape")
+        listed = text.splitlines()
         for path in list(report.iterdir()):
             ours = path.name in listed and path.suffix in (".csv", ".png")
             if ours and (path.is_file() or path.is_symlink()):
                 path.unlink()  # of a symlink, only the link
-    listing.write_text("".join(f"{file}\n" for file in files))
+    listing.unlink(missing_ok=True)  # like index.html, it may be a link
+    listing.write_text("".join(f"{file}\n" for file in files), encoding="utf-8")
     for file, content in files.items():
         path = report / file
-        if path.is_symlink():  # writing would change the file it points to
-            path.unlink()
+        path.unlink(missing_ok=True)
         if isinstance(content, Figure):
             content.savefig(path, dpi=120)
         else:

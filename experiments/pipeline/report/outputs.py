@@ -15,6 +15,7 @@ from matplotlib.figure import Figure, SubFigure
 from experiments.pipeline.report.trials import (
     EXACT_COSTS,
     history,
+    one_value,
     same_student,
     varying_settings,
 )
@@ -34,7 +35,13 @@ COSTS = {  # benchmark metric -> axis label
 def results(trials: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Final metrics of each configuration: mean and sample standard deviation over
     seeds (none for one seed). An "n" column appears if some seeds lack a metric. One
-    table per experiment."""
+    table per experiment.
+
+    `device` and `dtypes` are what the costs were measured on, and the dtypes of the
+    weights. Older runs did not record them: their device is that of the machine, marked
+    "(assumed)", and their dtypes are blank. A cost is blank if the seeds were measured
+    at different dtypes or, unless it is parameters, size or FLOPs, on different
+    devices."""
     experiments = trials.groupby("name", sort=False)
     return {str(name): results_table(group) for name, group in experiments}
 
@@ -51,11 +58,15 @@ def results_table(trials: pd.DataFrame) -> pd.DataFrame:
         row = {"name": first["name"], **first[settings]}
         row |= {"seeds": len(seeds), "epochs": first["epochs"], "smoke": first["smoke"]}
         for metric in quality + cost:
-            row[f"{metric} mean"] = seeds[metric].mean()
-            row[f"{metric} std"] = seeds[metric].std()
-            if 0 < seeds[metric].count() < len(seeds):
-                row[f"{metric} n"] = seeds[metric].count()
-        row["device"] = ", ".join(seeds["device"].unique())
+            values = seeds[metric]
+            if metric in cost and not one_value(seeds, metric.split("/")[1]):
+                values = values.iloc[:0]
+            row[f"{metric} mean"] = values.mean()
+            row[f"{metric} std"] = values.std()
+            if 0 < values.count() < len(seeds):
+                row[f"{metric} n"] = values.count()
+        for column in ("device", "dtypes"):
+            row[column] = "; ".join(seeds[column].dropna().unique())
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -119,11 +130,17 @@ def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
     left out.
 
     Each cost is the median over all trials of the same student in the experiment, as
-    their timings differ only by noise. Two trials have the same student if they ran on
-    the same device, have equal parameters, size and FLOPs, and agree on every setting
-    except those of the losses, metrics, optimizer, scheduler, objective, training and
-    models that are not deployed. A quantised or pruned version therefore counts as
-    another student, whether the deployed model, a callback or the recipe sets it."""
+    their timings differ only by noise. Two trials have the same student if they were
+    measured on the same device with weights of the same dtypes, have equal parameters,
+    size and FLOPs, and agree on every setting except those of the losses, metrics,
+    optimizer, scheduler, objective, training and models that are not deployed. A
+    quantised or pruned version therefore counts as another student, whether the
+    deployed model, a callback or the recipe sets it. A configuration whose seeds were
+    measured at different dtypes has no single cost, so it is not drawn.
+
+    Older runs did not record what they were measured on. Their device is that of the
+    machine, marked "(assumed)", so their timings are never pooled with those of newer
+    runs."""
     objective = ["objective.metric", "objective.goal"]
     if not set(objective) <= set(trials.columns):  # only runs without settings
         return {"Skipped": "No trial recorded its objective."}
@@ -135,8 +152,9 @@ def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
         plots, unmeasured = [], []
         for _, group in experiments:
             name, metric, goal = group.iloc[0][["name", *objective]]
-            exact = cost in EXACT_COSTS
-            for device in [None] if exact else group["device"].unique():
+            devices = list(group["device"].dropna().unique())
+            split = cost not in EXACT_COSTS and len(devices) > 0
+            for device in devices if split else [None]:
                 points = cost_points(group, f"eval/{metric}", cost, device)
                 title = str(name) if device is None else f"{name} on {device}"
                 if points["cost"].count() == 0:
@@ -169,10 +187,14 @@ def cost_points(
     trials: pd.DataFrame, quality: str, cost: str, device: str | None = None
 ) -> pd.DataFrame:
     """Quality (mean, std and count over seeds) and pooled cost of each configuration
-    in one experiment. The cost is NaN if not measured, on `device` if one is given."""
+    in one experiment. The cost is NaN if not measured, or at several dtypes. `device`
+    leaves out configurations measured only on others."""
     column = f"benchmark/{cost}"
     trials = trials.reindex(columns=trials.columns.union([quality, column], sort=False))
-    measured = trials if device is None else trials[trials["device"] == device]
+    measured = trials
+    if device is not None:
+        never = trials.groupby("config")["device"].transform("count") == 0
+        measured = trials[(trials["device"] == device) | never]
     # The median of equal values is exactly that value, unlike their mean, so equal
     # costs stay tied
     pools = measured.groupby(same_student(trials), dropna=False, sort=False)
@@ -180,7 +202,8 @@ def cost_points(
     rows = {}
     for config, group in pooled.groupby("config", sort=False):
         scores = trials.loc[trials["config"] == config, quality]
-        cost_or_nan = group["cost"].median() if scores.count() > 0 else float("nan")
+        known = scores.count() > 0 and one_value(group, cost)
+        cost_or_nan = group["cost"].median() if known else float("nan")
         rows[config] = {
             "mean": scores.mean(),
             "std": scores.std(),

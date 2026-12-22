@@ -1,3 +1,4 @@
+import json
 import statistics
 from pathlib import Path
 
@@ -52,8 +53,11 @@ def write_trial(
     first_epoch: int = 0,
     resumed_from: Path | None = None,
     max_steps: int | None = None,
+    measured_on: str | None = None,
+    gpu: str | None = None,
 ) -> None:
-    """A run folder as a real trial leaves it, with one validation per epoch."""
+    """A run folder as a real trial leaves it, with one validation per epoch. Without
+    `measured_on`, its costs are those of an older run."""
     raw = yaml.safe_load(CONFIG)
     raw["name"], raw["training"]["max_steps"] = name, max_steps
     raw["losses"]["kd"]["params"]["weight"] = weight
@@ -66,12 +70,17 @@ def write_trial(
     )
     sink = LocalFileSink(run_dir)
     (run_dir / "experiment.json").write_text(record.model_dump_json())
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    manifest["environment"] |= {"cuda_device": gpu, "platform": "Linux"}
+    (run_dir / "manifest.json").write_text(json.dumps(manifest))
     start = 10 * first_epoch
     sink.write(RunEvent("message", "trainer/settings", {}, step=start))
     for epoch, value in enumerate(top1, first_epoch + 1):
         sink.write(RunEvent("scalar", "train/loss/total", 1 / epoch, step=10 * epoch))
         sink.write(RunEvent("scalar", "train/epoch_seconds", 1.0, step=10 * epoch))
         sink.write(RunEvent("scalar", "eval/val/top1", value, step=10 * epoch))
+    if measured_on is not None:
+        sink.write(RunEvent("message", "benchmark/measured_on", measured_on))
     for metric, value in (cost or {}).items():
         sink.write(RunEvent("scalar", f"benchmark/{metric}", value))
     sink.write(RunEvent("status", "experiment/status", status))
