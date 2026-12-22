@@ -33,7 +33,7 @@ Change: do not build frozen nodes that no active loss, metric or other needed no
 Saves: one YAML file per teacher set-up.
 Risk: medium. Changes which nodes appear in a run's graph and checkpoints.
 Review note (T-07): A metric that reads the teacher keeps it running. Building fewer models changes the random stream, so initial student weights must stay equal for a seed. Would replace `drop_unused` in the pipeline's `run.py` if it works per row.
-Amendment (T-05 review), NOT approved, ask before T-16: keep only deployed nodes and what active losses need, frozen or not, and drop metrics on skipped nodes, never the objective's. As approved, `embed_cos` keeps the teacher running in a label-only row, and `drop_unused` cannot be deleted.
+Amendment (T-05 review), DECLINED by the user on 2026-12-22, who kept F-03 as approved: keep only deployed nodes and what active losses need, frozen or not, and drop metrics on skipped nodes, never the objective's. As approved, `embed_cos` keeps the teacher running in a label-only row, and `drop_unused` cannot be deleted.
 
 ## F-04 A recipe stage for compression
 Status: proposed
@@ -72,14 +72,15 @@ Risk: none, apart from the 2 lint errors becoming visible. The Stop hook in
 Review note (T-07): Left unticked by the user on 2026-12-22. `data*/` also matches `experiments/datamodule/`; `/data*/` alone would be the simpler fix.
 
 ## F-08 Save `last.pt` during training
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-25)
 Problem: `last.pt` is written only in `on_fit_end` (callbacks.py:271), so SIGTERM (Slurm time limit), SIGKILL or a node failure loses the whole fit.
 Change: `ModelCheckpoint` also saves it after each validation, or each epoch if there is none. YAML unchanged.
 Saves: signal handling in every experiment, and lost GPU time.
 Risk: low. Must run after other callbacks. Files are large (192 MB in the smoke run, 102 MB of it the frozen teacher).
+As built: adds a public callback hook, `on_checkpoint`, called after every callback's `on_validation_end`, so that no callback's state is saved stale.
 
 ## F-09 Resume a whole sweep
-Status: proposed
+Status: proposed (user, 2026-12-22: not yet)
 Problem: `resume` takes one trial and `build` always starts a new folder (builder.py:74), so a killed sweep restarts from row 0.
 Change: `ExperimentBuilder.build(..., resume_dir=Path(...))` skips completed trials, resumes partial ones and runs the rest.
 Saves: per-experiment bookkeeping; replaces `skip_if_completed`.
@@ -114,7 +115,7 @@ Saves: a second experiment for each fine-tune.
 Risk: medium. Design with F-04; needs F-10 and F-12.
 
 ## F-14 Record the traceback of a failed trial
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-25)
 Problem: `Trial` calls `router.close()` (experiment.py:47-53), bypassing `OutputRouter.__exit__`, so only `failed` is saved.
 Change: `Trial` uses its router as a context manager.
 Saves: searching cluster logs.
@@ -128,14 +129,14 @@ Saves: up to about a minute per trial (upper bound from one smoke run).
 Risk: low.
 
 ## F-16 Per-class weights in `DKD`
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged with T-24)
 Problem: `KD` takes `weight` but `DKD` does not (distillation.py:54), so "other" (80% of images) dominates it and E2 is unfair when KD is class-weighted. From T-01.
 Change: `DKD(alpha, beta, T, weight=None)`, weighting images as `KD` does.
 Saves: a duplicate DKD in `experiments/`.
 Risk: low; default unchanged.
 
 ## F-17 Correct and extend `inference_cost`
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-23; CUDA paths not yet run)
 Problem: benchmarks.py:20-45 undercounts ViT attention FLOPs, reports 0 parameters for a dynamic-int8 layer, has no throughput or peak memory, and alters the caller's model. From T-04 and T-07.
 Change: `inference_cost(model, example, *, batch_sizes=(1, 2, ..., 1024), weight_bits=None)` works on a copy, adds throughput, its batch size, peak memory and nominal size, and records device and precision.
 Saves: a second cost script.
@@ -149,15 +150,37 @@ Saves: custom evaluation loops.
 Risk: low.
 
 ## F-19 Restore RNG state with a completed fit
-Status: proposed
+Status: proposed (user, 2026-12-22: not yet; ask again before phase 2)
 Problem: `FitStage.restore` loads only `last["graph"]`, so a later fit in a resumed trial starts from different random state (data order, dropout) than in an uninterrupted one. From the T-12 review, by reading.
 Change: `restore` also calls `set_rng_state(last["rng"], ctx.trainer.device)`. No YAML change.
 Saves: no experiment code; makes a multi-fit resume exact. Needed before phase 2.
 Risk: low. Affects only resumed trials with a completed fit. Needs a two-fit resume test.
 
 ## F-20 Finish the benchmark stage after F-17
-Status: proposed
+Status: approved (user, 2026-12-22)
 Problem: from T-23. `BenchmarkStage` deep-copies the model itself (stages.py:179), which still fails on a student pruned just before. Device and dtype are only logged, so a run folder does not say what its costs were measured on. A recipe cannot pass `batch_sizes` or `weight_bits`.
 Change: drop the stage's copy, since `inference_cost` makes its own; write one message event with device and dtype; accept optional `batch_sizes` and `weight_bits` on the benchmark step.
 Saves: a custom benchmark script for quantised and pruned students.
 Risk: low. The new YAML fields are optional.
+
+## F-21 Finite DIST gradient at uniform predictions
+Status: done (approved by user, 2026-12-22; merged with T-24)
+Problem: from T-08 (S-01). torchvision zero-initialises the ViT head, so `vit_ti` starts with uniform predictions, and `pearson` (lwfm/techniques/distillation.py) divides by |a||b| + 1e-8 with |a| = 0. The first gradient norm is 4.4e7 (resnet18: 17), and training with SGD on random data was NaN by step 4.
+Change: clamp each norm in `pearson`, e.g. `clamp_min(1e-4)`; the value needs testing. YAML unchanged.
+Saves: a special ViT head initialisation in `experiments/`.
+Risk: low to medium. Changes DIST slightly when predictions are near uniform. Needs a known-value test.
+As built: each norm is floored at 0.1 * mean, not a fixed value, because no fixed value suits both 11 and 1000 classes. DIST departs from the paper only for near-constant predictions.
+
+## F-22 Record a trial that fails while it is being built
+Status: proposed
+Problem: from the T-25 review. The sinks open before `LossComposer` and `Recipe` are built (builder.py:245), so if every loss weight is 0, or two stages share a name, the folder says `running` forever with no traceback (both reproduced).
+Change: build the loss composer and the recipe before the sinks. YAML unchanged.
+Saves: mistaking a failed trial for one that is still running.
+Risk: low.
+
+## F-23 Exact resume after a crash with BatchNorm
+Status: proposed
+Problem: from the T-25 review. After a Python exception or Ctrl-C between a forward pass and the optimizer step, `on_fit_end` (callbacks.py:282) replaces an exact `last.pt` with one whose BatchNorm statistics already include the lost batch. Hard kills are unaffected.
+Change: keep the last periodic checkpoint in that case, or qualify "exactly" in the documentation (trainer.py:62).
+Saves: nothing in experiments.
+Risk: low. The effect is slight.
