@@ -4,7 +4,7 @@ Nothing in `lwfm/` changes until its proposal here says `Status: approved`, and 
 can approve one. Found by reading `simple-kd` at c78527b.
 
 ## F-01 Make the benchmark stage measure something
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-13)
 Problem: `BenchmarkStage.execute` returns empty results, although `inference_cost` exists in
 `lwfm/evaluation/benchmarks.py` and the default recipe includes a benchmark.
 Change: the stage calls `inference_cost` on the chosen deployed node and writes each value as

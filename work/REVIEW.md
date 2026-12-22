@@ -9,4 +9,9 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-02 | T-06 | `trials.py:66`, `outputs.py:76` | with two fit stages, steps restart and curves mix | T-26 |
 | R-03 | T-05 | `smoke/classification.yml` | full copy to change four values; do not add more full copies | T-08 |
 | R-04 | T-05 | `experiments/kd/` | decide when it is deleted; the equivalence test goes with it | open |
-| R-05 | T-13 | `FitStage.restore` | may leave the graph off the trainer's device when resuming after the fit; not reproduced | T-15 |
+| R-05 | T-13 | `FitStage.restore` | leaves the graph on the CPU, so resuming at an evaluate stage crashes; reproduced on MPS | T-15 |
+| R-06 | T-13 | `stages.py:176` and `EvaluateStage` | starting the val loader advances the global RNG, so a later fit changes; wrap in `torch.random.fork_rng([])` before fit-compress-fit recipes | T-15 |
+| R-07 | T-13 | `test_benchmark_stage.py` | no test resumes a trial stopped at the benchmark stage (it worked in a probe) | T-15 |
+| R-08 | T-13 | `stages.py:179` | remove the stage's `deepcopy` once `inference_cost` copies the model itself | after T-23 |
+| R-09 | T-13 | `builder.py:341` | an `ema_of` node has no inputs of its own, so the benchmark check would refuse it | when `ema_of` is built |
+| R-10 | T-13 | `PROMPT.md` Traps | `benchmark` now works; remove it from the list | ask the user |
