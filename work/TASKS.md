@@ -11,7 +11,7 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-05 | 0 | Create `experiments/pipeline/` with `classification.yml`, `run.py` and `sweeps.py` | E1-E4 are named sweeps that build the same trials as `experiments/kd/` | experiment-developer | | done |
 | T-06 | 0 | Report loader, results table and training curves | one command turns a runs folder into `reports/<name>/`; tested on a small fake runs folder | experiment-developer | | done |
 | T-07 | 0 | Review the run folder's contents and the `lwfm` interfaces that `experiments/utils` uses | ranked findings and any framework proposals handed back | senior-reviewer | | done |
-| T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | doing |
+| T-08 | 0 | Parametrised build test over teacher, student and loss pairs | runs in pytest on random tensors with no downloads | smoke-tester | T-05 | review (waiting for a reviewer) |
 | T-09 | 0 | Cost metrics: add throughput and peak GPU memory | every cost metric in PROMPT.md is measured for a trained student | experiment-developer | T-13, T-23 | todo |
 | T-10 | 0 | Quality against cost plots, with the Pareto front | plots are listed in the report's dictionary | experiment-developer | T-06, T-09 | todo |
 | T-11 | 1 | Multi-teacher KD with a configurable aggregation | two teachers train one student from the YAML alone; factories chosen by a `kind` param, not entry name (T-07 #8, KDM-01/02) | experiment-developer | T-03, T-05 | todo |
@@ -35,6 +35,8 @@ Written only by the orchestrator. Statuses and rules are in `PROMPT.md`.
 | T-29 | 1 | F-05 callbacks from the YAML | skip and log when the loss has weight 0; unknown loss is an error | framework-developer | T-27 | todo |
 | T-30 | 0 | Add a benchmark stage to the pipeline recipes | smoke and full recipes write `benchmark/<metric>` | experiment-developer | T-05, T-13 | review (with T-14) |
 | T-31 | 0 | F-20 finish the benchmark stage | device and dtype in the run folder; works on a pruned student; optional `batch_sizes` and `weight_bits` in the YAML | framework-developer | T-23, F-20 | todo |
+| T-32 | 1 | F-21 finite DIST gradient, then remove the expected failure in the build test | `vit_ti` with DIST has a finite, ordinary gradient norm | framework-developer | F-21, T-08 | blocked (F-21 not approved) |
+| T-33 | 0 | A sweep row that sets a parameter of a model `drop_unused` removed should not stop the sweep | a KD-only sweep over students, setting `projector.in_dim`, runs | experiment-developer | T-14 | todo |
 
 # Jobs for the user
 

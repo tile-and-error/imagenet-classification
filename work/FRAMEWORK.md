@@ -161,3 +161,10 @@ Problem: from T-23. `BenchmarkStage` deep-copies the model itself (stages.py:179
 Change: drop the stage's copy, since `inference_cost` makes its own; write one message event with device and dtype; accept optional `batch_sizes` and `weight_bits` on the benchmark step.
 Saves: a custom benchmark script for quantised and pruned students.
 Risk: low. The new YAML fields are optional.
+
+## F-21 Finite DIST gradient at uniform predictions
+Status: proposed
+Problem: from T-08 (S-01). torchvision zero-initialises the ViT head, so `vit_ti` starts with uniform predictions, and `pearson` (lwfm/techniques/distillation.py) divides by |a||b| + 1e-8 with |a| = 0. The first gradient norm is 4.4e7 (resnet18: 17), and training with SGD on random data was NaN by step 4.
+Change: clamp each norm in `pearson`, e.g. `clamp_min(1e-4)`; the value needs testing. YAML unchanged.
+Saves: a special ViT head initialisation in `experiments/`.
+Risk: low to medium. Changes DIST slightly when predictions are near uniform. Needs a known-value test.
