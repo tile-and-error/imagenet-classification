@@ -38,7 +38,7 @@
   <tr><td>a different training step</td><td>a function <code>(state, batch) → StepOutput</code></td><td><code class="l">Trainer(step_fn=...)</code></td><td class="ok">works now</td></tr>
   <tr><td>a dataset</td><td>a subclass of <code class="l">DataModule</code></td><td>config</td><td class="todo">planned</td></tr>
   <tr><td>a whole step of a run (prune, export)</td><td>a subclass of <code class="l">Stage</code>: <code>execute</code>, and <code>restore</code> if later stages need what it did (slide 19)</td><td>a <code class="l">Recipe</code></td><td class="todo">planned</td></tr>
-  <tr><td>a cost measurement</td><td>one more value in the dict <code class="l">inference_cost</code> returns</td><td>the benchmark stage, which records it as <code>benchmark/&lt;metric&gt;</code></td><td class="ok">works now</td></tr>
+  <tr><td>a cost measurement</td><td>one more value in the dict <code class="l">inference_cost</code> returns</td><td>the benchmark stage, which records it as <code>benchmark/&lt;metric&gt;</code>, beside the device and dtype it was measured on (<code>benchmark/measured_on</code>)</td><td class="ok">works now</td></tr>
   <tr><td>a change to a trained model (prune, quantise)</td><td>a <code class="l">ModelTransform</code></td><td>a transform stage</td><td class="todo">planned</td></tr>
 </table>
 <h3>Example: a new sink and a new loss</h3>

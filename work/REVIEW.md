@@ -31,3 +31,5 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-24 | T-31 | `report/` device column | it comes from the manifest, so it names the GPU even for a CPU run; read `benchmark/measured_on` | T-20 |
 | R-25 | T-08 | loss argument order | only the comparison with `experiments/kd/` catches a swapped student and teacher; add a test before R-04 deletes that folder | with R-04 |
 | R-26 | T-10 | `report/trials.py`, `same_student` | add the recorded dtype, so that a precision change is not pooled with the dense student | T-20, after T-31 |
+| R-27 | T-31 | `tests/unit/test_experiment.py:23` | no test runs `default_recipe()` to the end; derive `QUICK_RECIPE` from it | T-15 |
+| R-28 | T-31 | `full_kd_example.yaml:198-205`, `stages.py:180`, `benchmarks.py:70` | say how to recover from a wrong `weight_bits` name; name the default batch sizes; an empty list also drops `peak_mem_mb_best` | T-15 |

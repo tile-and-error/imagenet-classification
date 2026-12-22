@@ -353,4 +353,9 @@ def _build_stage(step: RecipeStep, config: ExperimentConfig) -> Stage:
         case EvaluateStep(evaluate=evaluate):
             return EvaluateStage(evaluate.name, evaluate.split)
         case BenchmarkStep(benchmark=benchmark):
-            return BenchmarkStage(benchmark.name, _benchmark_node(benchmark, config))
+            return BenchmarkStage(
+                benchmark.name,
+                _benchmark_node(benchmark, config),
+                batch_sizes=benchmark.batch_sizes,
+                weight_bits=benchmark.weight_bits,
+            )

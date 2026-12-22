@@ -19,6 +19,13 @@ from lwfm.util.hyperparameters import grid
 
 from conftest import EXPERIMENT_YAML, K, YamlValue
 
+# The default recipe, without its slow search for the best batch size
+QUICK_RECIPE: YamlValue = [
+    {"fit": {"val_split": "val"}},
+    {"evaluate": {"weights": "fit.best", "split": "val"}},
+    {"benchmark": {"weights": "fit.best", "batch_sizes": []}},
+]
+
 
 def config(**sections: YamlValue) -> ExperimentConfig:
     return ExperimentConfig.model_validate(yaml.safe_load(EXPERIMENT_YAML) | sections)
@@ -98,7 +105,7 @@ def test_each_trial_runs_with_its_own_row(factories: Factories) -> None:
         grid({"optimizer.lr": [0.1, 0.01], "student.hidden": [2, 8]})
     )
 
-    factories.build(config(), rows).run()
+    factories.build(config(recipe=QUICK_RECIPE), rows).run()
 
     assert factories.made("student") == [{"hidden": r["student.hidden"]} for r in rows]
     assert factories.made("optimizer") == [{"lr": r["optimizer.lr"]} for r in rows]
@@ -152,7 +159,7 @@ def test_an_empty_table_raises(factories: Factories) -> None:
 def test_run_completes_and_closes_every_trial(factories: Factories) -> None:
     scheduler: YamlValue = {"interval": "step", "params": {"T_max": 1}}
     rows = HyperParameters({"optimizer.lr": [0.1, 0.01]})
-    experiment = factories.build(config(scheduler=scheduler), rows)
+    experiment = factories.build(config(scheduler=scheduler, recipe=QUICK_RECIPE), rows)
 
     experiment.run()
 

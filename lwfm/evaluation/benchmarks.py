@@ -66,6 +66,9 @@ def inference_cost(
     applying it is timed. `size_mb` never reflects sparsity, as zeros count like any
     weight, so derive the sparse size from the sparsity.
 
+    The search over `batch_sizes` can take minutes for a real model on a CPU. Fewer
+    sizes shorten it, and `()` skips it, leaving out the throughput.
+
     The device, dtypes and throughput at each batch size are logged at level INFO."""
     device = example.device
     on_cuda = device.type == "cuda"
@@ -126,9 +129,14 @@ class _CopyNonLeafTensors(TorchFunctionMode):
         return func(*args, **({} if kwargs is None else kwargs))
 
 
-def _params_and_size(
-    model: nn.Module, weight_bits: Mapping[str, int]
-) -> dict[str, float]:
+def weight_dtypes(model: nn.Module) -> list[str]:
+    """The dtypes of the parameters, including those packed in int8 layers, e.g.
+    `["float32", "qint8"]`."""
+    weights = _weights(model, _saved_tensors(model)).values()
+    return sorted({str(weight.dtype).removeprefix("torch.") for weight in weights})
+
+
+def _saved_tensors(model: nn.Module) -> dict[str, Tensor]:
     tensors: dict[str, Tensor] = {}
     for name, value in model.state_dict(keep_vars=True).items():
         if isinstance(value, Tensor):
@@ -136,20 +144,36 @@ def _params_and_size(
         elif isinstance(value, tuple):  # an int8 linear layer's (weight, bias)
             parts = {f"{name}.{i}": part for i, part in enumerate(value)}
             tensors |= {k: part for k, part in parts.items() if part is not None}
+    return tensors
+
+
+def _weights(model: nn.Module, tensors: Mapping[str, Tensor]) -> dict[str, Tensor]:
+    """Those of the model's saved `tensors` that are parameters."""
+    buffers = {name for name, _ in model.named_buffers(remove_duplicate=False)}
+    return {
+        name: tensor
+        for name, tensor in tensors.items()
+        if name not in buffers
+        # int8 layers save scale and zero_point beside the weights, as plain tensors
+        and (
+            isinstance(tensor, nn.Parameter)
+            or not name.endswith(("scale", "zero_point"))
+        )
+    }
+
+
+def _params_and_size(
+    model: nn.Module, weight_bits: Mapping[str, int]
+) -> dict[str, float]:
+    tensors = _saved_tensors(model)
     unknown = sorted(weight_bits.keys() - tensors.keys())
     if len(unknown) > 0:
         raise ValueError(f"weight_bits: {unknown} not in {sorted(tensors)}")
 
-    buffers = {name for name, _ in model.named_buffers(remove_duplicate=False)}
-    params: dict[int, int] = {}  # by id, so that tied weights count once
+    # By id, so that tied weights count once
+    params = {id(t): t.numel() for t in _weights(model, tensors).values()}
     bits: dict[int, int] = {}
     for name, tensor in tensors.items():
-        # int8 layers save scale and zero_point beside the weights, as plain tensors
-        is_int8_setting = not isinstance(tensor, nn.Parameter) and name.endswith(
-            ("scale", "zero_point")
-        )
-        if name not in buffers and not is_int8_setting:
-            params[id(tensor)] = tensor.numel()
         size = tensor.numel() * weight_bits.get(name, 8 * tensor.element_size())
         bits[id(tensor)] = min(size, bits.get(id(tensor), size))
     dtypes = sorted({str(tensor.dtype) for tensor in tensors.values()})
