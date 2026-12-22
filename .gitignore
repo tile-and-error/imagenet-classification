@@ -47,3 +47,4 @@ _download/
 runs/
 configs/devices/
 run_outputs/
+.claude/worktrees/
