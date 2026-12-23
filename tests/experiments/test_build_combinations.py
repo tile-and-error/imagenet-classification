@@ -212,6 +212,7 @@ def check_sizes(trial: Trial, student: str, teacher: str) -> None:
             for loss, options in (
                 ("kd", {"kd.class_weighted": True}),
                 ("dkd", {}),
+                ("dkd", {"dkd.class_weighted": True}),
                 ("dist", {}),
             )
         ],

@@ -19,13 +19,13 @@ from experiments.utils.models.heads import Probe, make_projector
 from experiments.utils.models.students import make_student
 from experiments.utils.models.teachers import make_teacher
 from experiments.utils.paths import RUNS, pick_device
-from experiments.utils.training.losses import make_ce, make_kd, make_mse
+from experiments.utils.training.losses import make_ce, make_dkd, make_kd, make_mse
 from experiments.utils.training.optim import make_optimizer, make_scheduler
 from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.hyperparameters import HyperParameters, HyperparameterTable
 from lwfm.orchestration.runcontext import RunRecord
-from lwfm.techniques.distillation import DIST, DKD, EmbedCos
+from lwfm.techniques.distillation import DIST, EmbedCos
 
 
 def model_factories(data: ImageData) -> dict[str, Callable[..., nn.Module]]:
@@ -41,7 +41,7 @@ def loss_factories(data: ImageData) -> dict[str, Callable[..., nn.Module]]:
     return {
         "ce": partial(make_ce, data),
         "kd": partial(make_kd, data),
-        "dkd": DKD,
+        "dkd": partial(make_dkd, data),
         "dist": DIST,
         "cos": EmbedCos,
         "mse": partial(make_mse, data),
