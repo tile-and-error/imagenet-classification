@@ -77,6 +77,7 @@ def fit(
     accumulate: int = 1,
     crash_at: int | None = None,
     resume: bool = False,
+    limit: int | None = None,
 ) -> tuple[ExecutionGraph, TrainingResult]:
     """One run, saving last.pt in `run_dir`; with `resume`, carries on from it."""
     _, graph, loss, _ = setup(seed=seed, module=dropout_classifier(seed))
@@ -86,6 +87,7 @@ def fit(
         max_steps=max_steps,
         accumulate_grad_batches=accumulate,
         val_every_n_steps=2,
+        limit_train_batches=limit,
     ).fit(
         graph,
         shuffled_loader(),
@@ -140,6 +142,14 @@ def test_a_run_resumed_after_a_crash_ends_as_if_it_never_crashed(
         fit(tmp_path / "split", total_steps, crash_at=5)  # step 5: mid epoch 2
     resumed, _ = fit(tmp_path / "split", total_steps, seed=1, crash_at=5, resume=True)
     assert_same_weights(resumed, whole)
+
+
+def test_a_run_with_limited_epochs_resumes_exactly(tmp_path: Path) -> None:
+    whole, whole_result = fit(tmp_path / "whole", 9, limit=3)
+    fit(tmp_path / "split", 5, limit=3)  # step 5: mid epoch 2
+    resumed, result = fit(tmp_path / "split", 9, seed=1, resume=True, limit=3)
+    assert_same_weights(resumed, whole)
+    assert result.epochs_completed == whole_result.epochs_completed == 3
 
 
 def test_validating_does_not_change_the_training() -> None:

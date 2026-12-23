@@ -6,6 +6,7 @@ import pytest
 import torch
 from torch import Tensor, nn
 from torch.optim.lr_scheduler import LRScheduler, ReduceLROnPlateau
+from torchmetrics import SumMetric
 from torchmetrics.classification import MulticlassAccuracy
 
 from lwfm.core.graph import ExecutionGraph, GraphError, ModelNode
@@ -248,6 +249,19 @@ def test_a_run_a_callback_stops_still_ends_with_curves(sink: ListSink) -> None:
     assert sink.steps_of("eval/val/confusion") == [2]
 
 
+def test_limits_cap_every_epoch_and_every_validation() -> None:
+    _, graph, loss, optimizer = setup()
+    count = MetricBinding("n", SumMetric(), ["targets.one"])  # images seen
+    trainer = Trainer(
+        device="cpu", max_epochs=2, limit_train_batches=2, limit_val_batches=1
+    )
+    result = trainer.fit(
+        graph, batches(5), loss, optimizer, val_loader=batches(3), metrics=[count]
+    )
+    assert (result.global_step, result.epochs_completed) == (4, 2)  # 2 of 5 per epoch
+    assert [values["n"] for _, values in result.history] == [4.0, 4.0]  # 1 of 3
+
+
 def test_frozen_teacher_stays_in_eval_and_unchanged() -> None:
     node = student()
     teacher = ModelNode(
@@ -360,6 +374,14 @@ def test_scheduler_steps_counts_the_steps_fit_takes(
         scheduler_interval=interval,
     )
     assert trainer.scheduler_steps(4, interval) == scheduler.last_epoch  # steps taken
+
+
+def test_scheduler_steps_respects_the_batch_limit() -> None:
+    trainer = Trainer(device="cpu", max_epochs=3, limit_train_batches=2)
+    _, graph, loss, optimizer = setup()
+    result = trainer.fit(graph, batches(4), loss, optimizer)
+    assert trainer.scheduler_steps(4, "step") == result.global_step == 6
+    assert trainer.scheduler_steps(4, "epoch") == result.epochs_completed == 3
 
 
 def test_plateau_scheduler_steps_from_a_callback() -> None:
@@ -549,6 +571,8 @@ def test_empty_loader_fails() -> None:
             "curves_every_n_validations",
         ),
         ({"max_steps": 1, "log_every_n_steps": 0}, "log_every_n_steps"),
+        ({"max_steps": 1, "limit_train_batches": 0}, "limit_train_batches"),
+        ({"max_steps": 1, "limit_val_batches": 0}, "limit_val_batches"),
         ({"max_steps": 1, "accumulate_grad_batches": 0}, "accumulate_grad_batches"),
         ({"max_steps": 1, "precision": "fp8"}, "precision"),
         ({"max_steps": 1, "gradient_clip_norm": 0.0}, "gradient_clip_norm"),
