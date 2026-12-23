@@ -95,7 +95,7 @@ Saves: guessing from event order which model a score belongs to.
 Risk: low now, higher once real runs exist: it changes the summary format, and the T-06 loader must follow.
 
 ## F-11 Let an experiment add to the manifest
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-28)
 Problem: dataset, split, batch size and git commit are saved nowhere; the builder passes no `manifest_fields` (builder.py:305).
 Change: `build(..., manifest={...})`, and the same for `resume`.
 Saves: a second metadata file per run.
@@ -173,14 +173,14 @@ Risk: low to medium. Changes DIST slightly when predictions are near uniform. Ne
 As built: each norm is floored at 0.1 * mean, not a fixed value, because no fixed value suits both 11 and 1000 classes. DIST departs from the paper only for near-constant predictions.
 
 ## F-22 Record a trial that fails while it is being built
-Status: approved (user, 2026-12-22)
+Status: done (approved by user, 2026-12-22; merged as T-35)
 Problem: from the T-25 review. The sinks open before `LossComposer` and `Recipe` are built (builder.py:245), so if every loss weight is 0, or two stages share a name, the folder says `running` forever with no traceback (both reproduced).
 Change: build the loss composer and the recipe before the sinks. YAML unchanged.
 Saves: mistaking a failed trial for one that is still running.
 Risk: low.
 
 ## F-23 Exact resume after a crash with BatchNorm
-Status: note only (user, 2026-12-22): fix it only if the change is absolutely tiny; otherwise add a comment at the relevant code saying this can happen. Not important now
+Status: done as a comment only, as the user asked (2026-12-22; merged as T-35)
 Problem: from the T-25 review. After a Python exception or Ctrl-C between a forward pass and the optimizer step, `on_fit_end` (callbacks.py:282) replaces an exact `last.pt` with one whose BatchNorm statistics already include the lost batch. Hard kills are unaffected.
 Change: keep the last periodic checkpoint in that case, or qualify "exactly" in the documentation (trainer.py:62).
 Saves: nothing in experiments.
@@ -199,3 +199,17 @@ Problem: from T-15. `to_device` (lwfm/core/batch.py) copies unpinned batches wit
 Change: `non_blocking` only when the device is CUDA.
 Saves: nothing in experiments; makes local Mac runs valid.
 Risk: low. MPS copies are slightly slower.
+
+## F-26 Refuse a sweep that has a row which cannot be built
+Status: proposed
+Problem: from the T-28 review. A row whose loss weights are all 0, or a recipe with two stages of one name, fails only when it is reached (builder.py:244), so the sweep stops partway and the remaining rows never run.
+Change: `ExperimentConfig` rejects both, for every row, before any training.
+Saves: lost cluster time.
+Risk: low.
+
+## F-27 Two small gaps left by F-11 and F-22
+Status: proposed
+Problem: `build_from_yaml` cannot pass manifest fields (builder.py:108), and `sinks=["local", "bogus"]` leaves a run folder that says `running` (builder.py:354).
+Change: `build_from_yaml` takes `manifest` and passes it on; sink names are checked before any sink opens.
+Saves: nothing in the pipeline today, which calls `build` with valid sinks.
+Risk: low.

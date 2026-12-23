@@ -38,7 +38,13 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-31 | T-10 | `report/__main__.py` | unlink a symlinked `written_files.txt` or `index.html` before writing it; a list that is not UTF-8 stops the report | done |
 | R-32 | T-15 | `trainer.py` | an exception or Ctrl-C inside a validation makes resume skip that validation, so `fit.best` can miss the best step | next change to the trainer |
 | R-33 | T-15 | `PROMPT.md` Traps | `fit.best`, `benchmark` and `evaluate.weights` work once T-15 merges; remove them (with R-10) | done |
-| R-34 | T-15 | `stages.py:193` | an older folder stopped mid-fit silently gives a wrong `fit.best`; log that only validations after the resume count | T-35 |
-| R-35 | T-15 | `tests/unit/test_stage_weights.py:54`, `stages.py:83` | only `goal: max` is tested: cover `min`, and restoring after a stage raises | T-35 |
-| R-36 | T-15 | `stages.py:71` | the backup copies teachers too, on the GPU (393 MB with ViT-B/16); copy it to the CPU, so the batch-size search has room | T-35 |
+| R-34 | T-15 | `stages.py:193` | an older folder stopped mid-fit silently gives a wrong `fit.best`; log that only validations after the resume count | done |
+| R-35 | T-15 | `tests/unit/test_stage_weights.py:54`, `stages.py:83` | only `goal: max` is tested: cover `min`, and restoring after a stage raises | done |
+| R-36 | T-15 | `stages.py:71` | the backup copies teachers too, on the GPU (393 MB with ViT-B/16); copy it to the CPU, so the batch-size search has room | done |
 | R-37 | T-15 | F-05 callbacks | a pruning callback that starts after `best.pt` was saved would fail to load it | T-29 |
+| R-38 | T-17 | `tests/experiments/test_pipeline.py` | the E3 and E4 equality tests will fail as soon as E1's best differs from the placeholders, since `experiments/kd/` is frozen; retire them then | closed: the test now applies `BEST_*` to both sides (b945140) |
+| R-39 | T-35 | `stages.py:156` | `resume/no_best` also appears when nothing was lost; word it as "no best weights were saved before the stop; if it had validated, ..." | T-26 |
+| R-40 | T-28 | `sinks.py:182` | a bad manifest value should name its field, and NaN writes invalid JSON | T-26 |
+| R-43 | T-28 | `builder.py:108,354` | `build_from_yaml` has no `manifest`, and an unknown sink name leaves a folder saying `running` | F-27 |
+| R-41 | T-35 | `tests/unit/test_stage_weights.py:334` | compare GPU memory with `<=`, not `==` | T-26 |
+| R-42 | T-28 | T-36 | `resume` does not carry manifest fields over: read the sweep name from the old `manifest.json` | T-36 |

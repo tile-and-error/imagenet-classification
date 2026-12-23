@@ -5,8 +5,8 @@
 - [ ] **KDL-02 Match the "other" prior** (P1) - expose `ToStudentClasses.shift`, so teacher and weighted CE agree on how likely "other" is. + removes a conflict in our own set-up. - our derivation, untested.
 - [ ] **KDL-03 Fine-label KD head** (P1) - distil all 50 (or 1000) teacher classes through a training-only head. + restores what merging into "other" discards. - nearest evidence is on 2-class tasks.
 - [ ] **KDL-04 Logit standardisation** (P1) - z-score both logit vectors before KD or DKD. + one T for every teacher. - the paper's T = 2 is wrong for 11 classes.
-- [ ] **KDL-05 DIST, paper weights** (P1) - correlations instead of KL. Implemented as `DIST`; E2 uses half the paper's weight. + best for ResNet-18 with a strongly trained CNN. - below KD for Swin and Mixer teachers.
-- [ ] **KDL-06 DKD, corrected settings** (P2) - separate target and non-target KL. Implemented as `DKD`; E2's beta = 8 row mixes settings, and there is no class weighting. + strong on small data. - sensitive to beta.
+- [x] **KDL-05 DIST, paper weights** (P1) - correlations instead of KL. Implemented as `DIST`; E2 uses the paper's weight (2.0) at T = 1, and `T` is in the YAML. No results yet; T = 4 and weights 1 and 3 are not swept. + best for ResNet-18 with a strongly trained CNN. - below KD for Swin and Mixer teachers.
+- [x] **KDL-06 DKD, corrected settings** (P2) - separate target and non-target KL. Implemented as `DKD`; E2 sweeps beta 0.5/1/2 at T = 1, alpha 1; `class_weighted` is in the YAML. No results yet; T = 4 is not swept, and the ramp waits for F-05 (T-29). + strong on small data. - sensitive to beta.
 - [ ] **KDL-07 Hard-label distillation** (P2) - CE on the teacher's argmax, for `vit_ti`. + 2.1 points for DeiT-Ti. - weak if the teacher agrees with nearly every label.
 - [ ] **KDL-08 WKD-L** (P2) - optimal transport between class distributions. + best logit result with a ViT teacher on ResNet-18 (CIFAR-100). - Sinkhorn and a class-cost matrix; needs many classes, so after KDL-03 or on ImageNet-1k.
 - [ ] **KDL-09 RLD** (P3) - DKD that masks classes the teacher ranks above the label. + safe with wrong teachers. - only 0.21 over DKD (R34 to R18).
@@ -105,8 +105,8 @@ Motivated by [Subclass Distillation](https://arxiv.org/abs/2002.03936) (read by 
     P = softmax(z / T), rho = Pearson correlation
 
 - **Our code matches the official code** line for line in effect, including T^2 on both terms and eps = 1e-8. The paper's equations omit T^2, which only matters when T is not 1.
-- **Our settings do not match.** Paper: CE 1, beta = gamma = 2. The official config gets this from `DIST(1, 1)` times `kd_loss_weight: 2`. E2 uses `dist.weight: 1.0` with beta = gamma = 1, which is half.
-- **Sweep:** `dist.weight` in {1, 2, 3}, T in {1, 4} (ImageNet, CIFAR-100). E2 does not expose `T`; add it. Then gamma = 0 against beta = 0 for the best.
+- **Our settings now match (T-17).** Paper: CE 1, beta = gamma = 2. The official config gets this from `DIST(1, 1)` times `kd_loss_weight: 2`. E2 used `dist.weight: 1.0` with beta = gamma = 1, which was half; it now uses 2.0.
+- **Sweep:** `dist.weight` in {1, 2, 3}, T in {1, 4} (ImageNet, CIFAR-100). `dist.T` is in the YAML; E2 runs only weight 2 at T = 1. Then gamma = 0 against beta = 0 for the best.
 - **With our imbalance (inference):** the intra-class term averages over classes, so it already treats them equally. The inter-class term averages over images, so "other" dominates it. Favour gamma if DIST loses named-class recall.
 - **Pitfall:** the intra-class term depends on batch content. At batch 256 each named class has about 5 images; do not shrink the batch.
 
