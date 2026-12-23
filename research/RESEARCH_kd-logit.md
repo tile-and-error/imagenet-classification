@@ -127,7 +127,7 @@ Motivated by [Subclass Distillation](https://arxiv.org/abs/2002.03936) (read by 
 | ImageNet R50 to MobileNetV1 | 1 | 0.5 (paper), 1.0 (code default) | 2 | none in effect |
 | VanillaKD search, R50 student | 1 | best 2 | best 1; 8 lost 1.1 points | - |
 
-- **Our E2 rows need fixing.** beta = 8 is a CIFAR-100 value for T = 4, but E2 runs it at T = 1 (the default, not exposed) and without warm-up, since `callbacks` are ignored (F-05). E2's planned ramp of 20 epochs out of 25 would leave almost no training at full weight; use 2 to 3.
+- **Our E2 rows are fixed (T-17).** The old beta = 8 was a CIFAR-100 value for T = 4, run at T = 1; E2 now sweeps beta 0.5, 1 and 2 at T = 1, and `dkd.T` is in the YAML. There is still no warm-up, since `callbacks` are ignored (F-05). E2's planned ramp of 20 epochs out of 25 would leave almost no training at full weight; use 2 to 3.
 - **Sweep:** T = 1 with alpha = 1, beta in {0.5, 1, 2}; T = 4 with beta in {2, 8} once a ramp exists. The authors suggest beta grows with the teacher's gap `z_t[y] - max(other z_t)`; `teacher_outputs` can measure it.
 - **With our imbalance (inference):** for an "other" image, NCKD compares only the 10 named classes, where the teacher's differences are mostly noise, and those are 80% of images. For a named image, the merged "other" logit tends to dominate NCKD. A large beta amplifies both, so DKD needs per-class weights to be compared fairly with weighted KD.
 

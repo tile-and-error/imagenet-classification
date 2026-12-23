@@ -48,3 +48,8 @@ moves each one into `TASKS.md` or strikes it with a reason.
 | R-43 | T-28 | `builder.py:108,354` | `build_from_yaml` has no `manifest`, and an unknown sink name leaves a folder saying `running` | F-27 |
 | R-41 | T-35 | `tests/unit/test_stage_weights.py:334` | compare GPU memory with `<=`, not `==` | T-26 |
 | R-42 | T-28 | T-36 | `resume` does not carry manifest fields over: read the sweep name from the old `manifest.json` | T-36 |
+| R-44 | T-26 | `report/trials.py` (`_trial`) | with `max_epochs` and two fit stages, `epochs` counts one fit only | before phase 2 |
+| R-45 | T-26 | `sinks.py`, `summary.json` | a resumed trial's own summary lacks the stages completed before the stop (the report merges them) | undecided |
+| R-46 | T-26 | `examples/{full_tutorial,hyperparameters}.ipynb` | saved outputs are out of date; re-run them | user |
+| R-47 | T-19 | `sweeps.py` | if `resnet18`'s best baseline is not lr 0.1, weight decay 5e-4, decide whether E1 to E4 move to it (`experiments/kd/` stays fixed) | user, after the baselines run |
+| R-48 | T-19 | `sweeps.py` | there is no `vit_ti` distillation sweep yet beyond the smoke trial, and `BEST_*` come from `resnet18` | T-37 |
