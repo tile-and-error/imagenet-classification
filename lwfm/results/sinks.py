@@ -141,7 +141,8 @@ class LocalFileSink(OutputSink):
     status, `running`. Each event is appended to the events file and flushed at
     once, so a crashed run keeps its data. Status events rewrite the status file,
     with the traceback after a failure. On close: the summary, the last value of
-    every scalar. Refuses a directory that already holds a run.
+    every scalar. Refuses a directory that already holds a run, and a given
+    manifest with an `environment` field.
 
     `file_format` sets the format of every file: `"json"` writes `manifest.json`,
     `status.json`, `events.jsonl` (one object per line) and `summary.json`;
@@ -159,6 +160,8 @@ class LocalFileSink(OutputSink):
     ):
         if file_format not in FILE_FORMATS:
             raise ValueError(f"file_format must be one of {FILE_FORMATS}")
+        if manifest_fields is not None and "environment" in manifest_fields:
+            raise ValueError("the manifest field environment is written by lwfm")
         self.run_dir = Path(run_dir)
         self.file_format: FileFormat = file_format
         # A run of any format claims the directory

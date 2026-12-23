@@ -282,6 +282,9 @@ class ModelCheckpoint(Callback):
 
     def on_fit_end(self, state: "TrainingState", result: "TrainingResult") -> None:
         if self.save_last:
+            # After an exception or Ctrl-C between a forward pass and its optimizer
+            # step, BatchNorm statistics already include that batch, which a resumed
+            # fit then runs again: it is not exact, unlike after a hard kill
             self.on_checkpoint(state)
             self._save(
                 state,

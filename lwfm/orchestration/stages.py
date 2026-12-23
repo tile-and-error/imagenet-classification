@@ -2,7 +2,6 @@ import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -68,7 +67,10 @@ def loaded_weights(ctx: RunContext, weights: str) -> Iterator[None]:
     training-only node (e.g. a probe) scores it at the same step as the student."""
     fit, _, output = weights.partition(".")
     graph = ctx.execution_graph
-    own_weights = deepcopy(graph.state_dict())
+    own_weights = graph.state_dict()
+    for name, value in own_weights.items():
+        # On the CPU: with its teachers, the graph may take room the stage needs
+        own_weights[name] = value.to("cpu", copy=True)
     try:
         if output == "last":
             _load_last(ctx, fit)
@@ -127,7 +129,8 @@ class FitStage(Stage):
         # one's best weights, and the training-only nodes' if a stage will load them
         deployed = ctx.config.deployed_nodes
         nodes = list(deployed)
-        if f"{self.name}.best" in named_weights(ctx.config.recipe):
+        best_is_needed = f"{self.name}.best" in named_weights(ctx.config.recipe)
+        if best_is_needed:
             nodes += [n for n in ctx.config.trained_nodes if n not in deployed]
         objective = ctx.config.objective
         checkpoints = [
@@ -149,6 +152,16 @@ class FitStage(Stage):
             if last.exists():  # else killed before it was saved: start again
                 resume_from = last
                 self._copy_best(ctx.resumed_from, ctx.output_dir, nodes)
+                best = checkpoint_dir(self.name) / deployed[0] / "best.pt"
+                if best_is_needed and not (ctx.resumed_from / best).exists():
+                    # Stopped before it validated, or run before lwfm saved best.pt
+                    message = (
+                        f"{ctx.resumed_from} has no {best}: {self.name}.best is the "
+                        "best validation after this resume, whatever came before"
+                    )
+                    ctx.output_router.write(
+                        RunEvent("message", "resume/no_best", message, stage=self.name)
+                    )
         result = ctx.trainer.fit(
             graph,
             train_loader,

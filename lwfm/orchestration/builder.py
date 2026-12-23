@@ -38,7 +38,7 @@ from lwfm.orchestration.stages import (
 )
 from lwfm.results.router import OutputRouter
 from lwfm.results.sinks import ConsoleSink, LocalFileSink, OutputSink
-from lwfm.training.trainer import Trainer, seed_everything
+from lwfm.training.trainer import JsonValue, Trainer, seed_everything
 
 
 class ExperimentBuilder:
@@ -57,13 +57,16 @@ class ExperimentBuilder:
         device: str = "cpu",
         sinks: Sequence[str] = ("console",),
         output_root: Path = Path("runs"),
+        manifest: Mapping[str, JsonValue] | None = None,
     ) -> Experiment:
         """One trial per row of `hyperparameters` and seed in `config.seeds`.
 
         Each row sets `<entry>.<param>` addresses (e.g. `optimizer.lr`) in the
         config; every row is checked before anything is built. Without
         `hyperparameters`, the config runs as written. Factories are keyed by
-        entry name and called with the entry's `params`.
+        entry name and called with the entry's `params`. The `local` sink adds the
+        fields of `manifest` to every trial's `manifest.json`: use it for what the
+        config does not hold, e.g. the dataset.
         """
         _check_buildable(
             config, model_factories, loss_factories, metric_factories, scheduler_factory
@@ -96,6 +99,7 @@ class ExperimentBuilder:
                         scheduler_factory=scheduler_factory,
                         device=device,
                         sinks=sinks,
+                        manifest=manifest,
                     )
 
         return Experiment(trials())
@@ -144,11 +148,13 @@ class ExperimentBuilder:
         device: str = "cpu",
         sinks: Sequence[str] = ("console",),
         output_root: Path = Path("runs"),
+        manifest: Mapping[str, JsonValue] | None = None,
     ) -> Trial:
         """Carries on the trial that wrote `trial_dir`, with the config and seed it
         recorded, in a new folder: stages it completed are restored rather than run
         again, and an unfinished fit carries on exactly from its last checkpoint.
-        The factories must build what they built for that trial."""
+        The factories must build what they built for that trial. `manifest` is as
+        in `build`: the fields recorded in `trial_dir` are not carried over."""
         record = RunRecord.load(trial_dir)
         config = record.config
         _check_buildable(
@@ -179,6 +185,7 @@ class ExperimentBuilder:
             scheduler_factory=scheduler_factory,
             device=device,
             sinks=sinks,
+            manifest=manifest,
             resumed_from=trial_dir,
             completed_stages=record.completed_stages,
         )
@@ -198,6 +205,7 @@ class ExperimentBuilder:
         scheduler_factory: Callable[..., LRScheduler] | None,
         device: str,
         sinks: Sequence[str],
+        manifest: Mapping[str, JsonValue] | None,
         resumed_from: Path | None = None,
         completed_stages: Sequence[str] = (),
     ) -> Trial:
@@ -231,6 +239,11 @@ class ExperimentBuilder:
         if config.scheduler is not None and scheduler_factory is not None:
             scheduler_builder = partial(scheduler_factory, **config.scheduler.params)
 
+        # Before the sinks open: a trial that can't be built must leave no folder
+        # that says it is running
+        loss_composer = LossComposer(losses)
+        recipe = Recipe([_build_stage(step, config) for step in config.recipe])
+
         context = RunContext(
             experiment_name=config.name,
             config=config,
@@ -250,9 +263,9 @@ class ExperimentBuilder:
                 val_every_n_steps=training.val_every_n_steps,
             ),
             evaluator=Evaluator(),
-            output_router=OutputRouter(*_build_sinks(sinks, output_dir)),
+            output_router=OutputRouter(*_build_sinks(sinks, output_dir, manifest)),
             data_module=data_module,
-            loss_composer=LossComposer(losses),
+            loss_composer=loss_composer,
             metric_bindings=metrics,
             optimizer_builder=partial(optimizer_factory, **config.optimizer.params),
             scheduler_builder=scheduler_builder,
@@ -262,9 +275,7 @@ class ExperimentBuilder:
             completed_stages=list(completed_stages),
         )
 
-        return Trial(
-            context, Recipe([_build_stage(step, config) for step in config.recipe])
-        )
+        return Trial(context, recipe)
 
 
 def _load_yaml_config(path: Path) -> ExperimentConfig:
@@ -329,11 +340,15 @@ def _preflight_sample(data_module: DataModule) -> Batch:
     return next(iter(data_module.train_dataloader()))
 
 
-def _build_sinks(names: Sequence[str], output_dir: Path) -> list[OutputSink]:
+def _build_sinks(
+    names: Sequence[str],
+    output_dir: Path,
+    manifest: Mapping[str, JsonValue] | None,
+) -> list[OutputSink]:
     sinks: list[OutputSink] = []
     for name in names:
         if name == "local":
-            sinks.append(LocalFileSink(output_dir))
+            sinks.append(LocalFileSink(output_dir, manifest))
         elif name == "console":
             sinks.append(ConsoleSink())
         else:
