@@ -17,9 +17,10 @@ class Sweep:
     objective: str | None = None  # a val/ metric, if not the YAML's
 
 
-# E1's best weights, used by E2-E4. Its best kd.T and kd.class_weighted go in the
-# YAML, and dkd.class_weighted must match the latter
+# The KD settings that E2-E4 use. Placeholders until E1 has run: then copy its best row
+# here, and nowhere else. BEST_WEIGHTED also sets DKD's class weights
 BEST_CE, BEST_KD = 0.1, 0.9
+BEST_T, BEST_WEIGHTED = 4.0, False
 
 SWEEPS = {
     # Does the teacher's softened output help, and at which temperature and weight?
@@ -41,15 +42,25 @@ SWEEPS = {
     # three betas and DIST, each with a CNN and a ViT teacher: 10 trials. E1's first row
     # is the baseline without a teacher.
     # - Teachers: for a ResNet-18 on ImageNet, DKD and DIST beat KD with a ResNet-34
-    #   teacher (WKD, arXiv 2412.08139, tables 4 and 10) but not with Swin-T or
-    #   Mixer-B/16 (OFA-KD, table 1)
+    #   teacher (WKD, arXiv 2412.08139, tables 4 and 10). With other architectures it is
+    #   mixed (OFA-KD, table 1): KD wins for Swin-T and Mixer-B/16, DIST for DeiT-T
+    #   (70.64 against 70.22). resnet50 and vit_b16 have similar top-1 (80.9, 81.1);
+    #   resnet34 (73.3) would mix architecture with teacher quality
     # - dkd.beta: the ImageNet range at T = 1. 8 is a CIFAR-100 value, for T = 4 and a
     #   20-epoch warm-up (DKD, arXiv 2203.08679, appendix A.2)
     # - dist.weight: the paper's beta = gamma = 2 with CE 1 (DIST, arXiv 2205.10536)
-    # - kd.T is E1's best for resnet50, so KD is not tuned for vit_b16
+    # - Tuning is uneven: once E1 has run, KD has the best of 12 settings, against 3 for
+    #   DKD and 1 for DIST, and all 12 were tried with resnet50 only
     "e2_logit_losses": Sweep(
         cartesian(
-            {"teacher.name": ["resnet50", "vit_b16"]},
+            grid(
+                {
+                    "teacher.name": ["resnet50", "vit_b16"],
+                    "kd.T": [BEST_T],
+                    "kd.class_weighted": [BEST_WEIGHTED],
+                    "dkd.class_weighted": [BEST_WEIGHTED],
+                }
+            ),
             {
                 "ce.weight": [BEST_CE, 1.0, 1.0, 1.0, 1.0],
                 "kd.weight": [BEST_KD, 0.0, 0.0, 0.0, 0.0],
@@ -65,6 +76,8 @@ SWEEPS = {
         {
             "ce.weight": [1.0, 1.0, BEST_CE, 0.0],
             "kd.weight": [0.0, 0.0, BEST_KD, 0.0],
+            "kd.T": [BEST_T] * 4,
+            "kd.class_weighted": [BEST_WEIGHTED] * 4,
             "cos.weight": [1.0, 0.0, 1.0, 1.0],
             "mse.weight": [0.0, 1.0, 0.0, 0.0],
             "probe_ce.weight": [1.0] * 4,
@@ -74,7 +87,12 @@ SWEEPS = {
     # Which teacher is best, with E1's best KD?
     "e4_teachers": Sweep(
         cartesian(
-            {"ce.weight": [BEST_CE], "kd.weight": [BEST_KD]},
+            {
+                "ce.weight": [BEST_CE],
+                "kd.weight": [BEST_KD],
+                "kd.T": [BEST_T],
+                "kd.class_weighted": [BEST_WEIGHTED],
+            },
             {"teacher.name": list(TEACHERS)},
         )
     ),

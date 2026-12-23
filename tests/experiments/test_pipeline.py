@@ -21,7 +21,14 @@ from torchvision.io import write_png
 
 from experiments.kd import run as kd
 from experiments.pipeline import run as pipeline
-from experiments.pipeline.sweeps import SWEEPS, Sweep
+from experiments.pipeline.sweeps import (
+    BEST_CE,
+    BEST_KD,
+    BEST_T,
+    BEST_WEIGHTED,
+    SWEEPS,
+    Sweep,
+)
 from experiments.utils import runner
 from experiments.utils.data import images, splits
 from experiments.utils.data.datasets import DATASETS
@@ -140,6 +147,25 @@ def first_losses(trial: Trial) -> dict[str, Tensor]:
     return terms | {"total": total.detach()}
 
 
+# experiments/kd has E1's best settings written into E3 and E4. The comparison sets them
+# to the pipeline's, so that it still holds once E1 has run and BEST_* change
+BEST_ROWS = {
+    "e1": {},
+    "e3": {
+        "ce.weight": [1.0, 1.0, BEST_CE, 0.0],
+        "kd.weight": [0.0, 0.0, BEST_KD, 0.0],
+        "kd.T": [BEST_T] * 4,
+        "kd.class_weighted": [BEST_WEIGHTED] * 4,
+    },
+    "e4": {
+        "ce.weight": [BEST_CE] * len(TEACHERS),
+        "kd.weight": [BEST_KD] * len(TEACHERS),
+        "kd.T": [BEST_T] * len(TEACHERS),
+        "kd.class_weighted": [BEST_WEIGHTED] * len(TEACHERS),
+    },
+}
+
+
 # Not E2: the pipeline's follows the DKD and DIST papers, and varies the teacher, while
 # experiments/kd keeps its original settings. E2 has its own tests below
 @pytest.mark.parametrize(
@@ -150,7 +176,10 @@ def first_losses(trial: Trial) -> dict[str, Tensor]:
         ("e4", "e4_teachers"),
     ],
 )
-def test_sweep_builds_the_same_trials_as_kd(build: Build, old: str, sweep: str) -> None:
+def test_sweep_builds_the_same_trials_as_kd(
+    build: Build, monkeypatch: pytest.MonkeyPatch, old: str, sweep: str
+) -> None:
+    monkeypatch.setitem(kd.ROWS, old, {**kd.ROWS[old], **BEST_ROWS[old]})
     before = build(lambda: kd.main(old))
     after = build(lambda: pipeline.main(["classification", "--sweep", sweep]))
 
@@ -177,7 +206,10 @@ def test_sweep_builds_the_same_trials_as_kd(build: Build, old: str, sweep: str) 
 
 
 E2_LOSSES = [
-    {"ce": {"weight": 0.1}, "kd": {"weight": 0.9, "T": 4.0, "class_weighted": False}},
+    {
+        "ce": {"weight": BEST_CE},
+        "kd": {"weight": BEST_KD, "T": BEST_T, "class_weighted": BEST_WEIGHTED},
+    },
     *[
         {
             "ce": {"weight": 1.0},
@@ -186,7 +218,7 @@ E2_LOSSES = [
                 "alpha": 1.0,
                 "beta": beta,
                 "T": 1.0,
-                "class_weighted": False,  # as for KD
+                "class_weighted": BEST_WEIGHTED,  # as for KD
             },
         }
         for beta in (0.5, 1.0, 2.0)

@@ -63,14 +63,14 @@ losses:
       alpha: 1.0 # target-class term; the official code's ImageNet value (paper: 0.5)
       beta: 0.5 # non-target-class term; ImageNet 0.5 to 2 at T = 1, CIFAR-100 2 to 8 at 4
       T: 1.0
-      class_weighted: false # set as kd.class_weighted, to compare the two fairly
+      class_weighted: false # the same as KD's, to compare the two fairly
   dist: # DIST: matches correlations rather than exact probabilities
     inputs: [student.logits, teacher.logits]
     params:
       weight: 0.0 # 2.0 in the paper, with ce.weight 1.0
       beta: 1.0 # across classes, per image
       gamma: 1.0 # across images, per class
-      T: 1.0 # the paper's for ImageNet; 4.0 for CIFAR-100
+      T: 1.0 # the official code's for ImageNet; 4.0 for CIFAR-100
   cos: # EmbedCos: 1 - cosine similarity
     inputs: [projector.embed, teacher.embed]
     params:
