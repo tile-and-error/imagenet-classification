@@ -19,8 +19,8 @@ class Sweep:
 
 # The KD settings that E2-E4 use. Placeholders until E1 has run: then copy its best row
 # here, and nowhere else. BEST_WEIGHTED also sets DKD's class weights
-BEST_CE, BEST_KD = 0.1, 0.9
-BEST_T, BEST_WEIGHTED = 4.0, False
+BEST_CE, BEST_KD = 0.5, 0.5
+BEST_T, BEST_WEIGHTED = 2.0, False
 
 SWEEPS = {
     # Does the teacher's softened output help, and at which temperature and weight?

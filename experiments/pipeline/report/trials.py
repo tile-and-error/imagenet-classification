@@ -53,7 +53,7 @@ def latest_per_seed(trials: pd.DataFrame) -> pd.DataFrame:
 def varying_settings(trials: pd.DataFrame) -> list[str]:
     """The settings that tell these trials apart."""
     known = trials[trials["seed"].notna()]  # older runs did not record settings
-    settings = [column for column in trials if "." in column]
+    settings = [str(column) for column in trials if "." in str(column)]
     return [s for s in settings if sum(~known.duplicated(s)) > 1]
 
 
