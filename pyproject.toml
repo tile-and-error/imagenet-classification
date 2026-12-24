@@ -74,4 +74,6 @@ strictSetInference = true
 dev = [
     "pyright>=1.1.414",
     "pytest-cov>=7.1.0",
+    "pytest-testmon>=2.4.2",
+    "pytest-xdist>=3.9.0",
 ]
