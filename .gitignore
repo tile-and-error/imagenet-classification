@@ -49,3 +49,8 @@ configs/devices/
 run_outputs/
 /reports/
 .claude/worktrees/
+
+# Ignore outputs and context for multi-agent workflows
+work/
+research/
+CS407___Project_Specification.pdf
