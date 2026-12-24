@@ -35,9 +35,9 @@ NEEDED = "a score and a single value of this cost (see dtypes in results)"
 
 
 def results(trials: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Final metrics of each configuration: mean and sample standard deviation over
-    seeds (none for one seed). An "n" column appears if some seeds lack a metric. One
-    table per experiment.
+    """Final metrics of each configuration, one table per experiment. Shows the mean and
+    sample standard deviation over seeds (none for one seed). An "n" column appears if
+    some seeds lack a metric.
 
     `device` is what the costs were measured on, and `dtypes` those of the weights. A
     cost is blank if its seeds differ in dtypes or, unless it is parameters, size or
@@ -77,8 +77,8 @@ def results_table(trials: pd.DataFrame) -> pd.DataFrame:
 
 
 def training_curves(trials: pd.DataFrame) -> Figure:
-    """Training loss and validation metrics during training: the mean over seeds, in a
-    band of one standard deviation. One row of plots per experiment."""
+    """Training loss and validation metrics during training, one row of plots per
+    experiment. Lines are means over seeds, in a band of one standard deviation."""
     experiments = list(trials.groupby("name", sort=False))
     figure = Figure(figsize=(16, 4 * len(experiments)), layout="constrained")
     rows = figure.subfigures(len(experiments), squeeze=False)[:, 0]
@@ -126,22 +126,22 @@ def draw_curves(figure: SubFigure, trials: pd.DataFrame) -> None:
 
 
 def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
-    """Quality against each cost: one point per configuration, one plot per experiment,
-    and per device if the cost depends on it. Quality is the experiment's objective:
-    the mean over seeds, with one sample standard deviation as the error bar (none for
-    one seed). Ringed points are on the Pareto front: no other point in the plot is at
-    least as good on both axes and better on one. It compares means, so a gap smaller
-    than the error bars may be noise. Older runs that did not record their objective are
-    left out.
+    """Quality against each cost, with one point per configuration and one plot per
+    experiment, and per device if the cost depends on it. Quality is the mean of the
+    experiment's objective over seeds, with one sample standard deviation as the error
+    bar (none for one seed). Ringed points are on the Pareto front, so no other point in
+    the plot is at least as good on both axes and better on one. It compares means, so a
+    gap smaller than the error bars may be noise. Older runs that did not record their
+    objective are left out.
 
     Each cost is the median over all trials of the same student in the experiment, as
     their timings differ only by noise. Two trials have the same student if they were
     measured on the same device with weights of the same dtypes, have equal parameters,
     size and FLOPs, and agree on every setting except those of the losses, metrics,
     optimizer, scheduler, objective, training and models that are not deployed. A
-    quantised or pruned version therefore counts as another student, whether the
-    deployed model, a callback or the recipe sets it. A configuration whose seeds were
-    measured at different dtypes has no single cost, so it is not drawn."""
+    quantised or pruned version is therefore another student, whether the deployed
+    model, a callback or the recipe sets it. A configuration whose seeds were measured
+    at different dtypes has no single cost, so it is not drawn."""
     objective = ["objective.metric", "objective.goal"]
     if not set(objective) <= set(trials.columns):  # only runs without settings
         return {"Skipped": "No trial recorded its objective."}
@@ -187,8 +187,8 @@ def quality_vs_cost(trials: pd.DataFrame) -> dict[str, Figure | str]:
 def cost_points(
     trials: pd.DataFrame, quality: str, cost: str, device: str | None = None
 ) -> pd.DataFrame:
-    """Quality (mean, std and count over seeds) and pooled cost of each configuration
-    in one experiment. The cost is NaN if not measured, or at several dtypes. `device`
+    """Quality (mean, std and count over seeds) and pooled cost of each configuration in
+    one experiment. The cost is NaN if not measured, or at several dtypes. `device`
     leaves out configurations measured only on others."""
     column = f"benchmark/{cost}"
     trials = trials.reindex(columns=trials.columns.union([quality, column], sort=False))

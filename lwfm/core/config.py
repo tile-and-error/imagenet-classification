@@ -101,7 +101,7 @@ class EvaluateConfig(StrictConfig):
     name: str = "evaluate"
     weights: str
     split: str
-    metrics: Annotated[list[str], Field(min_length=1)] | None = None  # None: all
+    metrics: Annotated[list[str], Field(min_length=1)] | None = None  # None means all
 
 
 class BenchmarkConfig(StrictConfig):
@@ -120,7 +120,7 @@ class BenchmarkConfig(StrictConfig):
         return self
 
 
-# A recipe stage is a single-key mapping whose key is its type: `- fit: {...}`
+# A recipe stage is a single-key mapping whose key is its type, as in `- fit: {...}`
 class FitStep(StrictConfig):
     fit: FitConfig
 

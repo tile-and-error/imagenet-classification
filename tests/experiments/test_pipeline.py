@@ -3,6 +3,7 @@ the real ones, and one trial run, interrupted and resumed. Nothing is downloaded
 cluster scripts run with stand-ins for ssh, sbatch and the job's python."""
 
 import json
+import runpy
 import shutil
 import subprocess
 import sys
@@ -128,9 +129,9 @@ def build(runs: Path, monkeypatch: pytest.MonkeyPatch) -> Build:
 
 
 def settings(config: ExperimentConfig) -> ExperimentConfig:
-    """What decides a trial's result. Left out, as the two layouts differ in them:
-    the name; losses with weight 0, which are never built; callbacks, which the
-    builder ignores; and the recipe, which the test compares itself."""
+    """What decides a trial's result. Leaves out what differs between the two layouts,
+    namely the name, losses with weight 0 (never built), callbacks (ignored by the
+    builder) and the recipe (which the test compares itself)."""
     raw = config.model_dump(exclude={"name", "callbacks", "recipe"})
     raw["losses"] = {
         n: raw["losses"][n] for n, x in config.losses.items() if x.weight > 0
@@ -166,8 +167,8 @@ BEST_ROWS = {
 }
 
 
-# Not E2: the pipeline's follows the DKD and DIST papers, and varies the teacher, while
-# experiments/kd keeps its original settings. E2 has its own tests below
+# Not E2, as the pipeline's follows the DKD and DIST papers and varies the teacher,
+# while experiments/kd keeps its original settings. E2 has its own tests below
 @pytest.mark.parametrize(
     ("old", "sweep"),
     [
@@ -189,7 +190,8 @@ def test_sweep_builds_the_same_trials_as_kd(
         x, y = a.context, b.context
         # Models, losses and weights, metrics, optimizer, schedule, budget
         assert settings(x.config) == settings(y.config)
-        # The one intended difference: the pipeline then measures the student's cost
+        # The one intended difference is that the pipeline then measures the student's
+        # cost
         *recipe, benchmark = y.config.recipe
         assert recipe == x.config.recipe
         assert isinstance(benchmark, BenchmarkStep)
@@ -279,6 +281,18 @@ def test_as_written_is_one_trial_without_unused_models(
     (trial,) = build(lambda: pipeline.main(["classification"]))
     assert set(trial.context.config.models) == {"student", "teacher"}
     assert set(first_losses(trial)) == {"ce", "kd", "total"}
+
+
+def test_tasks_are_yml_and_yaml_files(tmp_path: Path) -> None:
+    (tmp_path / "smoke").mkdir()
+    for name in ("a.yml", "smoke/b.yaml", "notes.md"):
+        (tmp_path / name).touch()
+    # A copy of run.py lists the files beside it
+    script: str = str(shutil.copy(pipeline.__file__, tmp_path))
+    assert runpy.run_path(script)["TASKS"] == {
+        "a": tmp_path / "a.yml",
+        "smoke/b": tmp_path / "smoke/b.yaml",
+    }
 
 
 def test_smoke_file_differs_from_the_full_one_only_in_length() -> None:
@@ -546,7 +560,7 @@ def submit(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
     """Runs submit.sh with a "cluster" under `home`. ssh, sbatch and the job's python
     write what they were given to host, options and command there.
 
-    Each call takes seconds, as the script's argument check imports torch: test the
+    Each call takes seconds, as the script's argument check imports torch, so test the
     arguments themselves on parse_args."""
     repo, fakes = home / "imagenet-classification", home / "bin"
     (repo / ".venv/bin").mkdir(parents=True)

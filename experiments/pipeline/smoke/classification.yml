@@ -1,4 +1,4 @@
-# Smoke test: ../classification.yml cut to one epoch per trial, on the real data and
+# Smoke test, ../classification.yml cut to one epoch per trial, on the real data and
 # teacher. It shows that a job works from start to finish; its scores mean nothing.
 #     python -m experiments.pipeline.run smoke/classification --sweep smoke
 #     bash experiments/pipeline/submit.sh smoke/classification --sweep smoke  # cluster

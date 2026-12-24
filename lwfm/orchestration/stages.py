@@ -35,9 +35,9 @@ class Stage(ABC):
     def execute(self, ctx: RunContext) -> StageResult: ...
 
     def restore(self, ctx: RunContext) -> None:
-        """Instead of `execute`, when resuming a run that completed this stage:
-        leaves `ctx` as `execute` would have. Most stages change nothing later
-        stages use, so there is nothing to restore."""
+        """Replaces `execute` when resuming a run that completed this stage, and leaves
+        `ctx` as `execute` would have. Most stages change nothing later stages use, so
+        there is nothing to restore."""
         return None
 
 
@@ -53,8 +53,8 @@ def split_loader(data_module: DataModule, split: str) -> DataLoader:
 
 
 def checkpoint_dir(fit: str) -> Path:
-    """Within the run directory, with a folder in it per node. One per fit (stage
-    names are unique), so a later fit keeps an earlier one's checkpoints."""
+    """Within the run directory, with a folder in it per node. There is one per fit
+    (stage names are unique), so a later fit keeps an earlier one's checkpoints."""
     return Path("checkpoints", fit)
 
 
@@ -63,13 +63,13 @@ def loaded_weights(ctx: RunContext, weights: str) -> Iterator[None]:
     """Gives the graph `<fit>.best` or `<fit>.last` for the length of a `with` block.
     Its own weights then return, so a later fit starts where it would have anyway.
 
-    Every trained node is loaded, not only the deployed ones, so that a metric on a
-    training-only node (e.g. a probe) scores it at the same step as the student."""
+    Loads every trained node, not only the deployed ones, so a metric on a training-only
+    node (e.g. a probe) scores it at the same step as the student."""
     fit, _, output = weights.partition(".")
     graph = ctx.execution_graph
     own_weights = graph.state_dict()
     for name, value in own_weights.items():
-        # On the CPU: with its teachers, the graph may take room the stage needs
+        # On the CPU because the graph and its teachers may take room the stage needs
         own_weights[name] = value.to("cpu", copy=True)
     try:
         if output == "last":
@@ -93,7 +93,7 @@ def _load_last(ctx: RunContext, fit: str) -> None:
 
 
 def _last_path(ctx: RunContext, fit: str) -> Path:
-    # Every deployed node's last.pt holds the same training state: the first is read
+    # Every deployed node's last.pt holds the same training state, so read the first
     return checkpoint_dir(fit) / ctx.config.deployed_nodes[0] / "last.pt"
 
 
@@ -112,7 +112,7 @@ class FitStage(Stage):
         val_loader = None  # metrics are only computed on validation
         if self.val_split is not None:
             val_loader = split_loader(ctx.data_module, self.val_split)
-        graph.to(ctx.trainer.device)  # first: some optimizers make state at init
+        graph.to(ctx.trainer.device)  # first, as some optimizers make state at init
         optimizer = ctx.optimizer_builder(
             p for p in graph.parameters() if p.requires_grad
         )
@@ -124,9 +124,9 @@ class FitStage(Stage):
             extra_config["scheduler"] = ctx.scheduler_builder(optimizer)
             extra_config["scheduler_interval"] = ctx.config.scheduler.interval
 
-        # Saved even after a crash: each deployed node's last weights, and with them
-        # the training state (last.pt) to resume from. With validation, also each
-        # one's best weights, and the training-only nodes' if a stage will load them
+        # Saved even after a crash. Each deployed node gets its last weights and the
+        # training state (last.pt) to resume from. With validation, it also gets its
+        # best weights, as do the training-only nodes if a stage will load them
         deployed = ctx.config.deployed_nodes
         nodes = list(deployed)
         best_is_needed = f"{self.name}.best" in named_weights(ctx.config.recipe)
@@ -149,7 +149,7 @@ class FitStage(Stage):
         resume_from = None
         if ctx.resumed_from is not None:
             last = ctx.resumed_from / _last_path(ctx, self.name)
-            if last.exists():  # else killed before it was saved: start again
+            if last.exists():  # else killed before it was saved, so start again
                 resume_from = last
                 self._copy_best(ctx.resumed_from, ctx.output_dir, nodes)
                 best = checkpoint_dir(self.name) / deployed[0] / "best.pt"
@@ -214,7 +214,7 @@ class EvaluateStage(Stage):
         name: str,
         split: str,
         weights: str,  # <fit>.best or <fit>.last
-        metrics: Sequence[str] | None = None,  # None: all
+        metrics: Sequence[str] | None = None,  # None means all
     ) -> None:
         super().__init__(name)
         self.split = split
@@ -223,7 +223,7 @@ class EvaluateStage(Stage):
 
     def execute(self, ctx: RunContext) -> StageResult:
         ctx.data_module.setup("test" if self.split == "test" else "val")
-        # Starting a loader draws a seed: forked, so a later fit is the same without
+        # Starting a loader draws a seed. Forked, so a later fit is the same without
         # this stage
         with loaded_weights(ctx, self.weights), torch.random.fork_rng([]):
             result = ctx.evaluator.evaluate(
@@ -234,7 +234,7 @@ class EvaluateStage(Stage):
                     for binding in ctx.metric_bindings
                     if self.metrics is None or binding.name in self.metrics
                 ],
-                device=ctx.trainer.device,  # one device per trial: the trainer's
+                device=ctx.trainer.device,  # the trainer's, one per trial
                 output_sink=ctx.output_router,
                 split_name=self.split,
             )
@@ -258,7 +258,7 @@ class BenchmarkStage(Stage):
         node: str,
         weights: str,  # <fit>.best or <fit>.last
         *,
-        batch_sizes: Sequence[int] | None = None,  # None: powers of 2 up to 1024
+        batch_sizes: Sequence[int] | None = None,  # None means powers of 2 up to 1024
         weight_bits: Mapping[str, int] | None = None,
     ) -> None:
         super().__init__(name)

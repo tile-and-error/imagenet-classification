@@ -208,7 +208,7 @@ def test_manifest_and_status_in_every_format(
     if file_format == "yaml":
         assert manifest["seed"] == 42
         assert "torch" in manifest["environment"]
-    else:  # flat: nested keys dotted, values as text
+    else:  # flat, with nested keys dotted and values as text
         assert manifest["seed"] == "42"
         assert "environment.torch" in manifest
     assert status["status"] == "failed"

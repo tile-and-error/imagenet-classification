@@ -89,7 +89,7 @@ def write_trial(
 
 @pytest.fixture
 def runs(tmp_path: Path) -> Path:
-    """Two settings of e1, one with two seeds; a smoke run; a failed run."""
+    """Two settings of e1, one with two seeds, plus a smoke run and a failed run."""
     root = tmp_path / "runs"
     write_trial(root / "e1/t0/t000_s0", [0.1, 0.5], cost={"params_m": 11.0})
     write_trial(root / "e1/t0/t000_s1", [0.2, 0.7], seed=1, cost={"params_m": 11.0})

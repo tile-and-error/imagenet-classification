@@ -42,7 +42,7 @@ def test_make_dkd_has_a_known_value(class_weighted: bool, share: float) -> None:
 
 
 def test_make_dkd_defaults_to_plain_dkd_at_t_1() -> None:
-    # What experiments/kd/e2.yml relies on: it sets only alpha and beta
+    # What experiments/kd/e2.yml relies on, as it sets only alpha and beta
     dkd = make_dkd(FourLabels(), alpha=0.5, beta=8.0)
     expected = DKD(alpha=0.5, beta=8.0, T=1.0)(STUDENT, TEACHER, LABELS)
     torch.testing.assert_close(dkd(STUDENT, TEACHER, LABELS), expected, rtol=0, atol=0)

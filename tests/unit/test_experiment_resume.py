@@ -1,7 +1,7 @@
-"""`ExperimentBuilder.resume(trial_dir)`: a trial that stopped part-way, carried on in
-a new folder, must end as if it had never stopped. Each trial here is a whole tiny
-experiment (fit, then evaluate) writing its folder under tmp_path. A killed job is
-simulated by data that fails part-way."""
+"""`ExperimentBuilder.resume(trial_dir)`. A trial that stopped part-way, carried on in a
+new folder, must end as if it had never stopped. Each trial here is a whole tiny
+experiment (fit, then evaluate) writing its folder under tmp_path. Data that fails
+part-way simulates a killed job."""
 
 import json
 from collections.abc import Mapping
@@ -43,8 +43,8 @@ def config() -> ExperimentConfig:
 
 
 def student(init_seed: int, *, hidden: int) -> nn.Module:
-    # Reseeded here, so a resumed trial starts from other weights and random
-    # numbers: only what the trial's folder holds can make it end the same
+    # Reseeded here, so a resumed trial starts from other weights and random numbers,
+    # and only what the trial's folder holds can make it end the same
     torch.manual_seed(init_seed)
     return nn.Sequential(
         nn.Flatten(),

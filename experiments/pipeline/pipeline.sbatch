@@ -1,5 +1,5 @@
 #!/bin/bash
-# One pipeline command on one GPU, from the repository root (arguments go to run.py):
+# One pipeline command on one GPU, from the repository root (arguments go to run.py).
 #     sbatch experiments/pipeline/pipeline.sbatch classification --sweep e1_logit_kd
 #SBATCH --job-name=taelwfm-pipeline
 #SBATCH --partition=eagle

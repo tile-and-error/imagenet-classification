@@ -77,7 +77,7 @@ def events_of(trial: Trial) -> list[RunEvent]:
 
 
 def node(reads: str = "inputs.image", *, deploy: bool = True) -> dict[str, YamlValue]:
-    # Frozen: no loss trains it
+    # Frozen, as no loss trains it
     return {"inputs": [reads], "outputs": ["out"], "deploy": deploy, "frozen": True}
 
 

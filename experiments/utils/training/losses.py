@@ -1,4 +1,4 @@
-"""Loss factories that need the data or a teacher; the rest are in lwfm.techniques."""
+"""Loss factories that need the data or a teacher. The rest are in lwfm.techniques."""
 
 from torch import nn
 

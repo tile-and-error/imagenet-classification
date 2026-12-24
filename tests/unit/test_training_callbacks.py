@@ -67,7 +67,7 @@ def test_loss_weight_schedule_rejects_an_unknown_binding() -> None:
 
 
 def test_early_stopping_after_max_validations_without_improvement() -> None:
-    # The metric never changes: validation 1 sets the best, 2 and 3 don't improve
+    # The metric never changes, so validation 1 sets the best, and 2 and 3 don't improve
     _, graph, loss, optimizer = setup()
     result = Trainer(device="cpu", max_epochs=10).fit(
         graph,
@@ -148,9 +148,9 @@ def test_goal_must_be_max_or_min(tmp_path: Path) -> None:
 
 
 def test_callbacks_start_afresh_in_every_fit(tmp_path: Path) -> None:
-    # The same callback instances in two fits. Each fit must reset them: otherwise
-    # the second fit inherits the first's best value, stops one validation early
-    # and never saves best.pt.
+    # The same callback instances in two fits. Each fit must reset them. Otherwise the
+    # second fit inherits the first's best value, stops one validation early and never
+    # saves best.pt.
     stopper = EarlyStopping("const", max_validations_without_improvement=1)
     checkpoint = ModelCheckpoint(
         tmp_path, node="student", monitored_metric="const", save_last=False
@@ -245,7 +245,7 @@ def test_checkpoint_last_weights_hold_only_the_node(
     ]
     weights = torch.load(tmp_path / "checkpoints/last_weights.pt", weights_only=True)
     fresh = classifier()
-    fresh.load_state_dict(weights)  # strict: the student's keys and nothing else
+    fresh.load_state_dict(weights)  # strict, so the student's keys and nothing else
     for got, want in zip(fresh.parameters(), student.parameters(), strict=True):
         assert torch.equal(got, want)
 
@@ -317,7 +317,7 @@ def test_restore_best_weights_ends_with_the_best_validations_weights() -> None:
     node, graph, loss, optimizer = setup()
     seen = {}
 
-    class Record(Callback):  # registered first: sees the weights before any restore
+    class Record(Callback):  # registered first, to see the weights before a restore
         def on_validation_end(
             self, state: TrainingState, metrics: dict[str, float]
         ) -> None:

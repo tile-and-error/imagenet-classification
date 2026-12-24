@@ -35,13 +35,12 @@ class ManifestDataset(Dataset):
 
 class TrainLoader(DataLoader):
     """Reseeds its generator from Python's `random` as each epoch starts. The trial
-    seeds that stream and last.pt restores it, so a resumed run sees the same batches;
-    models draw from torch's instead, so trials with one seed share an order whatever
-    they train. The generator also seeds the workers, and so the augmentation.
+    seeds that stream and last.pt restores it, so a resumed run sees the same batches.
+    Models draw from torch's stream instead, so trials with one seed share an order
+    whatever they train. The generator also seeds the workers, and so the augmentation.
 
-    With workers=0, augmentation shares torch's global stream with the model: another
-    model gets other crops and, if it has dropout, so may a mid-epoch resume.
-    """
+    With workers=0, augmentation shares torch's global stream with the model. Another
+    model then gets other crops and, if it has dropout, so may a mid-epoch resume."""
 
     generator: torch.Generator
 
@@ -73,7 +72,7 @@ class ImageData(DataModule):
         self.has_other = self.classes[-1] == "other"
 
     def class_weights(self) -> Tensor:
-        """w_c = N / (C * n_c): gives every class an equal share of the loss."""
+        """w_c = N / (C * n_c), which gives every class an equal share of the loss."""
         labels = torch.tensor([int(row["label"]) for row in self.rows["train"]])
         counts = torch.bincount(labels, minlength=self.num_classes)
         return counts.sum() / (self.num_classes * counts.float())
@@ -94,7 +93,7 @@ class ImageData(DataModule):
 
     def loader(self, split: str, *, train: bool = False) -> DataLoader:
         spec = self.spec
-        # Only training may draw from `random`: a resumed run skips past validations
+        # Only training may draw from `random`, as a resumed run skips past validations
         return (TrainLoader if train else DataLoader)(
             ManifestDataset(
                 spec.root,
@@ -104,7 +103,7 @@ class ImageData(DataModule):
             batch_size=self.batch_size if train else self.eval_batch_size,
             shuffle=train,
             drop_last=train,
-            generator=torch.Generator(),  # private: leaves the global stream alone
+            generator=torch.Generator(),  # private, to leave the global stream alone
             num_workers=self.workers,
             pin_memory=torch.cuda.is_available(),
         )

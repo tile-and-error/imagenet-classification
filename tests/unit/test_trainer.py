@@ -56,7 +56,7 @@ class HookRecorder(Callback):
 
 
 def test_overfits_one_batch() -> None:
-    # PLAN-style sanity check: the loop must be able to drive the loss towards 0
+    # PLAN-style sanity check that the loop can drive the loss towards 0
     _, graph, loss, optimizer = setup(lr=0.5)
     one = batches(1) * 200
     first = loss(one[0], graph(one[0]))[0].item()
@@ -134,7 +134,7 @@ def test_hooks_fire_in_order() -> None:
         *step,
         *step,
         "on_epoch_end",
-        "on_validation_end",  # no on_checkpoint: on_fit_end follows at once
+        "on_validation_end",  # no on_checkpoint, as on_fit_end follows at once
         "on_fit_end",
     ]
 
@@ -214,8 +214,8 @@ def test_curves_are_built_at_the_last_and_every_nth_validation(
 def test_curves_arrive_when_the_last_step_is_validated_mid_epoch(
     sink: ListSink,
 ) -> None:
-    # Step 4 ends the only epoch, but is validated before the epoch is counted, so
-    # the end isn't known yet: one curves-only pass follows
+    # Step 4 ends the only epoch, but is validated before the epoch is counted, so the
+    # end isn't known yet and one curves-only pass follows
     _, graph, loss, optimizer = setup()
     Trainer(device="cpu", max_epochs=1, val_every_n_steps=2).fit(
         graph,
@@ -361,7 +361,7 @@ def test_scheduler_steps_counts_the_steps_fit_takes(
     max_steps: int | None,
     accumulate: int,
 ) -> None:
-    # With 4 batches per epoch: e.g. max_steps=6 ends part-way through epoch 2, and
+    # With 4 batches per epoch, e.g. max_steps=6 ends part-way through epoch 2, and
     # accumulating 3 batches makes 2 optimizer steps per epoch (3 batches, then 1)
     trainer = Trainer(
         device="cpu",

@@ -54,7 +54,7 @@ def inference_cost(
     throughput_batch
     throughput_spread        (max - min) / median of 5 timings
     peak_mem_mb_b1, _b64, _best
-                             CUDA only: the most memory this model adds during a
+                             on CUDA only, the most memory this model adds during a
                              forward (weights, inputs, activations) at batch 1, 64
                              and throughput_batch. Other models on the GPU are not
                              counted. Absent if the batch does not fit
@@ -62,8 +62,8 @@ def inference_cost(
     `weight_bits` gives the width of tensors stored wider than they would be deployed,
     by their name in `model.state_dict()`, e.g. 4 for a fake-quantised int4 weight.
 
-    Call `prune.remove` on a pruned model first: its float mask doubles `size_mb`, and
-    applying it is timed. `size_mb` never reflects sparsity, as zeros count like any
+    Call `prune.remove` on a pruned model first, as its float mask doubles `size_mb`
+    and applying it is timed. `size_mb` never reflects sparsity, as zeros count like any
     weight, so derive the sparse size from the sparsity.
 
     The search over `batch_sizes` can take minutes for a real model on a CPU. Fewer
@@ -89,7 +89,7 @@ def inference_cost(
         model(image)
     cost["gflops"] = flops.get_total_flops() / 1e9
 
-    _seconds(model, image, passes=10)  # warm-up: caches, kernel choice
+    _seconds(model, image, passes=10)  # warm-up for caches and kernel choice
     times = sorted(_seconds(model, image, passes=1) for _ in range(50))
     cost["latency_ms_median"] = 1e3 * statistics.median(times)
     cost["latency_ms_p95"] = 1e3 * times[int(0.95 * (len(times) - 1))]
@@ -114,8 +114,8 @@ def inference_cost(
 
 
 class _CopyNonLeafTensors(TorchFunctionMode):
-    """Lets deepcopy copy tensors that a training forward left on a module, such as
-    a pruned weight or cached features. By default it refuses them."""
+    """Lets deepcopy copy tensors that a training forward left on a module, such as a
+    pruned weight or cached features, which it refuses by default."""
 
     def __torch_function__[T](
         self,
@@ -237,7 +237,7 @@ def _images_per_s(
 ) -> list[float]:
     """Speeds over `windows` runs of about `window_s` seconds each."""
     batch = image.repeat_interleave(batch_size, dim=0)
-    _seconds(model, batch, passes=2)  # warm-up: kernel choice can depend on shape
+    _seconds(model, batch, passes=2)  # warm-up, as kernel choice can depend on shape
     passes = math.ceil(window_s / _seconds(model, batch, passes=1))
     return [
         batch_size * passes / _seconds(model, batch, passes=passes)

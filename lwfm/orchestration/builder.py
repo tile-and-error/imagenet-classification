@@ -61,13 +61,12 @@ class ExperimentBuilder:
     ) -> Experiment:
         """One trial per row of `hyperparameters` and seed in `config.seeds`.
 
-        Each row sets `<entry>.<param>` addresses (e.g. `optimizer.lr`) in the
-        config; every row is checked before anything is built. Without
-        `hyperparameters`, the config runs as written. Factories are keyed by
-        entry name and called with the entry's `params`. The `local` sink adds the
-        fields of `manifest` to every trial's `manifest.json`: use it for what the
-        config does not hold, e.g. the dataset.
-        """
+        Each row sets `<entry>.<param>` addresses (e.g. `optimizer.lr`) in the config,
+        and every row is checked before anything is built. Without `hyperparameters`,
+        the config runs as written. Factories are keyed by entry name and called with
+        the entry's `params`. The `local` sink adds the fields of `manifest` to every
+        trial's `manifest.json`. Use it for what the config does not hold, e.g. the
+        dataset."""
         _check_buildable(
             config, model_factories, loss_factories, metric_factories, scheduler_factory
         )
@@ -150,11 +149,11 @@ class ExperimentBuilder:
         output_root: Path = Path("runs"),
         manifest: Mapping[str, JsonValue] | None = None,
     ) -> Trial:
-        """Carries on the trial that wrote `trial_dir`, with the config and seed it
-        recorded, in a new folder: stages it completed are restored rather than run
-        again, and an unfinished fit carries on exactly from its last checkpoint.
-        The factories must build what they built for that trial. `manifest` is as
-        in `build`: the fields recorded in `trial_dir` are not carried over."""
+        """Carries on the trial that wrote `trial_dir` in a new folder, with the config
+        and seed it recorded. Completed stages are restored rather than run again, and
+        an unfinished fit carries on exactly from its last checkpoint. The factories
+        must build what they built for that trial. `manifest` is as in `build`, and the
+        fields recorded in `trial_dir` are not carried over."""
         record = RunRecord.load(trial_dir)
         config = record.config
         _check_buildable(
@@ -239,7 +238,7 @@ class ExperimentBuilder:
         if config.scheduler is not None and scheduler_factory is not None:
             scheduler_builder = partial(scheduler_factory, **config.scheduler.params)
 
-        # Before the sinks open: a trial that can't be built must leave no folder
+        # Before the sinks open, as a trial that can't be built must leave no folder
         # that says it is running
         loss_composer = LossComposer(losses)
         recipe = Recipe([_build_stage(step, config) for step in config.recipe])
@@ -370,7 +369,7 @@ def _splits(recipe: Iterable[RecipeStep]) -> set[str]:
 
 
 def _benchmark_node(benchmark: BenchmarkConfig, config: ExperimentConfig) -> str:
-    """The node to measure: `benchmark.node`, or the only deployed node."""
+    """The node to measure, either `benchmark.node` or the only deployed node."""
     deployed = config.deployed_nodes
     if benchmark.node is None and len(deployed) > 1:
         raise ValueError(f"{benchmark.name}: set node to one of {deployed}")

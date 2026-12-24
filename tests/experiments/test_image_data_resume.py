@@ -1,5 +1,5 @@
-"""`ImageData` under `Trainer.fit(resume_from=last.pt)`: a resumed run must train on
-the batches an uninterrupted one would have, in order and in augmentation."""
+"""`ImageData` under `Trainer.fit(resume_from=last.pt)`. A resumed run must train on the
+batches an uninterrupted one would have, in order and in augmentation."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -103,7 +103,7 @@ def assert_same_batches(actual: Seen, expected: Seen) -> None:
     [
         (0, 0.0, BATCHES_PER_EPOCH),
         (0, 0.0, BATCHES_PER_EPOCH + 1),
-        (1, 0.5, BATCHES_PER_EPOCH + 2),  # one worker process: each is slow to start
+        (1, 0.5, BATCHES_PER_EPOCH + 2),  # one worker process, as each is slow to start
     ],
     ids=["epoch_boundary", "mid_epoch", "mid_epoch_in_a_worker"],
 )

@@ -35,14 +35,14 @@ def test_inference_cost_of_a_linear_layer() -> None:
     assert cost["throughput_spread"] >= 0
 
 
-# For N tokens of width d, L layers, patch size p and C classes:
+# For N tokens of width d, L layers, patch size p and C classes, the FLOPs are
 # L * (24 * N * d^2 + 4 * N^2 * d) + 2 * (N - 1) * 3 * p^2 * d + 2 * d * C
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize(
     ("heads", "width", "flops"),
     [
         (3, 192, 733_754_496),  # vit_ti
-        (4, 256, 1_285_047_808),  # an even number of heads: allows the fast path
+        (4, 256, 1_285_047_808),  # an even number of heads allows the fast path
     ],
 )
 def test_flops_of_a_vit_include_attention(

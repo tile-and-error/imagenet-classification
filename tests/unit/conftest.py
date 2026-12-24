@@ -1,8 +1,7 @@
 """Shared test helpers.
 
-pytest finds the fixtures here by itself. Import the rest by name:
-`from conftest import CE_READS, ListSink, setup`.
-"""
+pytest finds the fixtures here by itself. Import the rest by name, as in `from conftest
+import CE_READS, ListSink, setup`."""
 
 from pathlib import Path
 from typing import Literal
@@ -27,7 +26,7 @@ from lwfm.training import TrainingState
 
 K = 3  # classes in the training tests
 CE_READS = ["student.logits", "targets.class"]
-SAMPLES, BATCH_SIZE, IMAGE_SIZE = 16, 4, (2, 2)  # of TinyData: 4 batches per epoch
+SAMPLES, BATCH_SIZE, IMAGE_SIZE = 16, 4, (2, 2)  # of TinyData, with 4 batches per epoch
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 type YamlValue = (
@@ -65,7 +64,7 @@ training:
 
 
 class KilledAfter(FakeClassificationDataset):
-    """The training samples, but raises once `reads` were read: a killed job."""
+    """The training samples, but raises once `reads` were read, like a killed job."""
 
     def __init__(self, reads: int):
         super().__init__(0, SAMPLES, K, IMAGE_SIZE)
@@ -80,8 +79,8 @@ class KilledAfter(FakeClassificationDataset):
 
 class TinyData(FakeClassificationDataModule):
     """16 random 2x2 images per split, in batches of 4. With `crash`, fails like a
-    killed job: "fit" after 6 training batches (mid epoch 2), "evaluate" as soon as
-    that stage starts."""
+    killed job, for "fit" after 6 training batches (mid epoch 2) and for "evaluate" as
+    soon as that stage starts."""
 
     def __init__(self, crash: Crash):
         super().__init__(0, K, SAMPLES, SAMPLES, IMAGE_SIZE, BATCH_SIZE)
@@ -138,13 +137,13 @@ def batches(count: int, batch_size: int = 4, seed: int = 0) -> list[Batch]:
 
 
 def classifier() -> nn.Sequential:
-    """The student's architecture: a linear classifier on flattened 3x2x2 images."""
+    """The student's architecture, a linear classifier on flattened 3x2x2 images."""
     return nn.Sequential(nn.Flatten(), nn.Linear(12, K))
 
 
 def student(module: nn.Module | None = None) -> ModelNode:
-    """A student node (`classifier()` unless `module` is given): reads
-    `inputs.image`, writes `student.logits`."""
+    """A student node (`classifier()` unless `module` is given) that reads
+    `inputs.image` and writes `student.logits`."""
     return ModelNode(
         "student", module or classifier(), inputs="inputs.image", outputs="logits"
     )

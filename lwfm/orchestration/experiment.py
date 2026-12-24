@@ -8,9 +8,9 @@ from lwfm.orchestration.stages import StageResult
 
 
 class Trial:
-    """One config and seed, run through the recipe in its own output folder, which
-    holds `experiment.json` (its config and completed stages) so it can be resumed:
-    see `ExperimentBuilder.resume`."""
+    """One config and seed, run through the recipe in its own output folder. The
+    folder's `experiment.json` holds its config and completed stages, so that
+    `ExperimentBuilder.resume` can carry it on."""
 
     def __init__(self, context: RunContext, recipe: Recipe) -> None:
         self.context = context
@@ -36,7 +36,7 @@ class Trial:
 
 
 class Experiment:
-    """Single pass: each trial is built only when iteration reaches it."""
+    """Single pass, building each trial only when iteration reaches it."""
 
     def __init__(self, trials: Iterator[Trial]) -> None:
         self._trials = trials

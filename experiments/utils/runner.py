@@ -1,5 +1,5 @@
-"""Runs a YAML experiment. The factories below are keyed by YAML entry name, and take
-that entry's `params`; add a model, loss or metric by adding it here."""
+"""Runs a YAML experiment. The factories below are keyed by YAML entry name and take
+that entry's `params`. Add a model, loss or metric here."""
 
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
@@ -66,7 +66,8 @@ def _used[T](factories: Mapping[str, T], entries: Iterable[str]) -> dict[str, T]
 
 
 def run(path: Path, data: ImageData, rows: HyperparameterTable | None = None) -> None:
-    """Runs a YAML experiment: a trial per row and seed, or as written without rows."""
+    """Runs a YAML experiment as a trial per row and seed, or as written without
+    rows."""
     run_config(load_config(path), data, rows)
 
 
@@ -112,9 +113,9 @@ def run_config(
 
 
 def resume_trial(trial: Path, data: ImageData) -> None:
-    """Carries on one stopped trial, in a new folder. `trial` is its folder, relative
-    to RUNS. Its config and seed are read from there, but `data` is not recorded: it
-    must be what the trial was started with."""
+    """Carries on one stopped trial in a new folder. `trial` is its folder, relative to
+    RUNS, which holds its config and seed. `data` is not recorded, so it must be what
+    the trial was started with."""
     trial_dir = RUNS / trial
     config = RunRecord.load(trial_dir).config
     with ExperimentBuilder.resume(trial_dir, **_setup(config, data)) as resumed:

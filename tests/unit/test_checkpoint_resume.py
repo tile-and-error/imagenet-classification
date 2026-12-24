@@ -1,7 +1,7 @@
-"""`Trainer.fit(resume_from=last.pt)`: a run saved part-way and resumed must end
-exactly as if it had never stopped. The runs here draw on every source of
-randomness a real one does (a shuffled loader, dropout, a shuffled val loader), and
-use momentum and a per-step scheduler, so a resume that drops any of them shows."""
+"""`Trainer.fit(resume_from=last.pt)`. A run saved part-way and resumed must end exactly
+as if it had never stopped. The runs here draw on every source of randomness a real one
+does (a shuffled loader, dropout, a shuffled val loader), and use momentum and a
+per-step scheduler, so a resume that drops any of them shows."""
 
 import multiprocessing
 import os
@@ -44,7 +44,7 @@ def to_batch(samples: list[tuple[Tensor, Tensor]]) -> Batch:
 def shuffled_loader(
     batch_count: int = BATCHES_PER_EPOCH,
 ) -> DataLoader[tuple[Tensor, ...]]:
-    # No generator of its own: it shuffles from torch's, as most real loaders do
+    # No generator of its own, so it shuffles from torch's, as most real loaders do
     generator = torch.Generator().manual_seed(0)
     images = torch.rand(batch_count * BATCH_SIZE, 3, 2, 2, generator=generator)
     labels = torch.randint(0, K, (len(images),), generator=generator)
@@ -87,7 +87,7 @@ def fit(
     kill: bool = False,
     validate: bool = True,
 ) -> tuple[ExecutionGraph, TrainingResult]:
-    """One run, saving last.pt in `run_dir`; with `resume`, carries on from it."""
+    """One run, saving last.pt in `run_dir`. With `resume`, carries on from it."""
     _, graph, loss, _ = setup(seed=seed, module=dropout_classifier(seed))
     optimizer = torch.optim.SGD(graph.parameters(), lr=0.1, momentum=0.9)
     result = Trainer(
@@ -151,7 +151,7 @@ def test_a_run_resumed_after_a_crash_ends_as_if_it_never_crashed(
     total_steps = EPOCHS * BATCHES_PER_EPOCH
     whole, _ = fit(tmp_path / "whole", total_steps)
     with pytest.raises(RuntimeError, match="simulated crash"):
-        fit(tmp_path / "split", total_steps, crash_at=5)  # step 5: mid epoch 2
+        fit(tmp_path / "split", total_steps, crash_at=5)  # step 5 is mid epoch 2
     resumed, _ = fit(tmp_path / "split", total_steps, seed=1, crash_at=5, resume=True)
     assert_same_weights(resumed, whole)
 
@@ -186,15 +186,15 @@ def test_a_run_resumed_after_sigkill_ends_as_if_it_was_never_killed(
 
 def test_a_run_with_limited_epochs_resumes_exactly(tmp_path: Path) -> None:
     whole, whole_result = fit(tmp_path / "whole", 9, limit=3)
-    fit(tmp_path / "split", 5, limit=3)  # step 5: mid epoch 2
+    fit(tmp_path / "split", 5, limit=3)  # step 5 is mid epoch 2
     resumed, result = fit(tmp_path / "split", 9, seed=1, resume=True, limit=3)
     assert_same_weights(resumed, whole)
     assert result.epochs_completed == whole_result.epochs_completed == 3
 
 
 def test_validating_does_not_change_the_training() -> None:
-    # What resuming relies on: a resumed run skips the validation it was saved
-    # after, so validation must leave the random generators as it found them
+    # What resuming relies on. A resumed run skips the validation it was saved after, so
+    # validation must leave the random generators as it found them
     def train(val_loader: DataLoader[tuple[Tensor, ...]] | None) -> ExecutionGraph:
         _, graph, loss, optimizer = setup(module=dropout_classifier(0))
         Trainer(device="cpu", max_epochs=2, val_every_n_steps=1).fit(
@@ -231,14 +231,14 @@ def test_callbacks_carry_on_from_their_saved_state(tmp_path: Path) -> None:
             resume_from=tmp_path / "checkpoints/last.pt" if resume else None,
         )
 
-    # Without resuming: 2 steps, 2 validations. The first sets the best (and
-    # saves best.pt); the second doesn't improve, the first of EarlyStopping's 3
+    # Without resuming, 2 steps and 2 validations. The first sets the best (and saves
+    # best.pt). The second doesn't improve, the first of EarlyStopping's 3
     first_sink = ListSink()
     first = fit_until(2, first_sink, resume=False)
     assert (first.stop_reason, first.global_step) == ("max_steps", 2)
     assert first_sink.steps_of("checkpoint/best") == [1]
 
-    # Resumed, the best value is still known: best.pt is not overwritten, and
+    # Resumed, the best value is still known, so best.pt is not overwritten, and
     # EarlyStopping stops at its third validation without improvement, not its fifth
     resumed_sink = ListSink()
     resumed = fit_until(10, resumed_sink, resume=True)
@@ -284,7 +284,7 @@ def test_last_holds_the_updated_state_of_callbacks_listed_after_it(
 
 
 def save_last(run_dir: Path) -> None:
-    """A last.pt after 2 of 4 batches: part-way through the first epoch."""
+    """A last.pt after 2 of 4 batches, part-way through the first epoch."""
     _, graph, loss, optimizer = setup()
     Trainer(device="cpu", max_steps=2).fit(
         graph,

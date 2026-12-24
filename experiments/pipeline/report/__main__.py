@@ -1,4 +1,4 @@
-"""Turns a folder of runs into reports/<name>/, from the repository root:
+"""Turns a folder of runs into reports/<name>/, from the repository root.
 
     python -m experiments.pipeline.report                    # all of runs/
     python -m experiments.pipeline.report runs/e1_logit_kd   # one experiment
@@ -32,7 +32,8 @@ border-bottom: 1px solid #ccc; } .warning { color: #b00; font-weight: bold; }"""
 
 
 def build_report(runs: Path, report: Path, *, smoke: bool = False) -> Path:
-    """Writes every output and an index page into `report`; returns the page's path."""
+    """Writes every output and an index page into `report`, and returns the page's
+    path."""
     completed = load_trials(runs)
     if len(completed) == 0:
         raise SystemExit(f"no completed trials in {runs}")
@@ -131,7 +132,7 @@ def _part(
 
 
 def _new_stem(name: str, files: Collection[str]) -> str:
-    """`name` as a file name that needs no escaping in a link and is not in use."""
+    """`name` as an unused file name that needs no escaping in a link."""
     stem = safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
     used = {Path(file).stem.lower() for file in files}  # macOS ignores case
     number = 2
@@ -142,8 +143,8 @@ def _new_stem(name: str, files: Collection[str]) -> str:
 
 
 def _replace_files(report: Path, files: dict[str, Figure | pd.DataFrame]) -> None:
-    """Deletes the tables and plots the last report listed as its own, then writes
-    these. Only looks inside the folder, as the list may have been edited."""
+    """Deletes the tables and plots the last report listed, then writes these. Only
+    looks inside the folder, as the list may have been edited."""
     report.mkdir(parents=True, exist_ok=True)
     listing = report / LISTING
     if listing.is_file():

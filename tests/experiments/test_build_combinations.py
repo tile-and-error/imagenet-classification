@@ -1,13 +1,14 @@
 """The pipeline's students, teachers and losses, one loss at a time on one batch of
-random images: does it build, give a finite loss, and train only what it should?
+random images. Checks that each builds, gives a finite loss, and trains only what it
+should.
 
 Pairs differ in their output sizes, so one logit loss (kd) and one embedding loss (mse,
 which also needs the teacher's statistics) run on every pair. The other losses read the
 same outputs, so they run with one teacher per student (TEACHER_OF).
 
 The networks are the real architectures with random weights, so nothing is downloaded.
-The exception is DINOv2, whose code is on torch.hub too: HubDinoV2 stands in for it, so
-its own code and output sizes are not checked here."""
+DINOv2's code is on torch.hub too, so HubDinoV2 stands in for it, and its own code and
+output sizes are not checked here."""
 
 import itertools
 from collections.abc import Callable, Iterator
@@ -83,8 +84,8 @@ class DinoV2Tokens(nn.Module):
 
 
 class HubDinoV2(nn.Module):
-    """The interface of the hub's dinov2_vitb14_lc: its head reads the last four
-    class tokens and the mean patch token."""
+    """The interface of the hub's dinov2_vitb14_lc, whose head reads the last four class
+    tokens and the mean patch token."""
 
     layers = 4
 
@@ -95,8 +96,8 @@ class HubDinoV2(nn.Module):
 
 
 class Remembered(nn.Module):
-    """Runs a teacher once on the one batch there is. A call that records gradients
-    is never remembered, so a teacher that is not frozen still shows."""
+    """Runs a teacher once on the one batch there is. A call that records gradients is
+    never remembered, so a teacher that is not frozen still shows."""
 
     def __init__(self, net: nn.Module):
         super().__init__()
@@ -129,7 +130,7 @@ def build(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Build]:
     config = runner.load_config(Path(pipeline.__file__).parent / "classification.yml")
 
     def one_trial(values: Settings) -> Trial:
-        # A folder each: they are named by the second, and some builds take less
+        # A folder each, as they are named by the second and some builds take less
         patch.setattr(runner, "RUNS", folder / str(next(count)))
         changed = config.with_values(values)
         pipeline.check_mse_teacher(changed)
@@ -162,7 +163,7 @@ def settings(student: str, teacher: str, loss: str) -> Settings:
 
 
 def backward(trial: Trial) -> dict[str, Tensor]:
-    """The gradients of one training step, by parameter; none for unused ones."""
+    """The gradients of one training step, by parameter, with none for unused ones."""
     context = trial.context
     graph = context.execution_graph.train()
     batch = next(iter(context.data_module.train_dataloader()))
@@ -259,8 +260,8 @@ def test_probe_loss_trains_only_the_probe(build: Build, student: str) -> None:
 
 @pytest.mark.parametrize("student", STUDENTS)
 def test_first_dist_gradient_is_not_huge(build: Build, student: str) -> None:
-    # vit_ti's head starts at zero, so it predicts every class equally: DIST divides by
-    # the spread of those predictions
+    # vit_ti's head starts at zero, so it predicts every class equally, and DIST divides
+    # by the spread of those predictions
     gradients = backward(build(settings(student, TEACHER_OF[student], "dist")))
     assert nn.utils.get_total_norm(gradients.values()) < 1e3
 

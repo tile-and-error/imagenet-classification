@@ -1,5 +1,5 @@
 #!/bin/bash
-# Queues one job on the cluster, through kudu. The arguments go to run.py:
+# Queues one job on the cluster, through kudu. The arguments go to run.py.
 #     bash experiments/pipeline/submit.sh smoke/classification --sweep smoke
 #     bash experiments/pipeline/submit.sh classification --sweep e1_logit_kd
 #     bash experiments/pipeline/submit.sh --resume <name>/<time>/t<row>_s<seed>

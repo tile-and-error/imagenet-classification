@@ -17,16 +17,15 @@ from lwfm.results.manifest import environment
 # The format of every file in a run directory
 type FileFormat = Literal["json", "yaml", "csv"]
 FILE_FORMATS: tuple[str, ...] = get_args(FileFormat.__value__)
-# The events file is appended to, so JSON uses JSON Lines: one object per line
+# The events file is appended to, so JSON uses JSON Lines, with one object per line
 EVENTS_FILE_NAMES = {"json": "events.jsonl", "yaml": "events.yaml", "csv": "events.csv"}
 # The columns of events.csv, in RunEvent's field order
 EVENT_FIELDS = tuple(field.name for field in fields(RunEvent))
 
 
 class SinkError(RuntimeError):
-    """A sink failed to store an event. Raised instead of letting a run look
-    successful when its results were not saved.
-    """
+    """A sink failed to store an event. Raised so that a run whose results were not
+    saved does not look successful."""
 
 
 class OutputSink(ABC):
@@ -40,7 +39,7 @@ class OutputSink(ABC):
 
 
 def _json_default(unencodable_value: object) -> object:
-    """This converts a non-standard object into a JSON representation."""
+    """Converts a non-standard object into a JSON representation."""
     if is_dataclass(unencodable_value) and not isinstance(unencodable_value, type):
         return asdict(unencodable_value)
     if isinstance(unencodable_value, Path):
@@ -49,7 +48,7 @@ def _json_default(unencodable_value: object) -> object:
 
 
 def to_json(event: RunEvent) -> str:
-    """Convert a RunEvent to JSON representation."""
+    """Converts a RunEvent to its JSON representation."""
     try:
         return json.dumps(asdict(event), default=_json_default)
     except TypeError as error:
@@ -100,7 +99,7 @@ def format_event(event: RunEvent, file_format: FileFormat) -> str:
     json_line = to_json(event)  # also checks that the value is serialisable
     if file_format == "json":
         return json_line + "\n"
-    record = json.loads(json_line)  # plain types: dataclasses and paths converted
+    record = json.loads(json_line)  # plain types, with dataclasses and paths converted
     if file_format == "yaml":
         # One list item, so the whole file is a YAML list of events
         return yaml.safe_dump([record], sort_keys=False)
@@ -108,7 +107,7 @@ def format_event(event: RunEvent, file_format: FileFormat) -> str:
 
 
 def flatten(record: Mapping[str, object], prefix: str = "") -> dict[str, object]:
-    """Nested dicts as dotted keys: {"environment": {"torch": "2.9"}} becomes
+    """Nested dicts as dotted keys, so {"environment": {"torch": "2.9"}} becomes
     {"environment.torch": "2.9"}."""
     flat: dict[str, object] = {}
     for key, value in record.items():
@@ -135,22 +134,21 @@ def format_record(
 
 
 class LocalFileSink(OutputSink):
-    """Writes a run directory: the local, canonical record of a run.
+    """Writes a run directory, the local, canonical record of a run.
 
-    On creation: the manifest (the given manifest plus `environment()`) and the
-    status, `running`. Each event is appended to the events file and flushed at
-    once, so a crashed run keeps its data. Status events rewrite the status file,
-    with the traceback after a failure. On close: the summary, the last value of
-    every scalar. Refuses a directory that already holds a run, and a given
-    manifest with an `environment` field.
+    On creation, it writes the manifest (the given manifest plus `environment()`) and
+    the status, `running`. Each event is appended to the events file and flushed at
+    once, so a crashed run keeps its data. Status events rewrite the status file, with
+    the traceback after a failure. On close, it writes the summary, the last value of
+    every scalar. Refuses a directory that already holds a run, and a given manifest
+    with an `environment` field.
 
-    `file_format` sets the format of every file: `"json"` writes `manifest.json`,
-    `status.json`, `events.jsonl` (one object per line) and `summary.json`;
-    `"yaml"` writes the same names as `.yaml`, with the events as a YAML list;
-    `"csv"` writes them as `.csv`: one row per event (columns as in `RunEvent`),
-    and `key,value` rows for the others, nested keys dotted (`environment.torch`)
-    and the summary's header `name,value`.
-    """
+    `file_format` sets the format of every file. `"json"` writes `manifest.json`,
+    `status.json`, `events.jsonl` (one object per line) and `summary.json`. `"yaml"`
+    writes the same names as `.yaml`, with the events as a YAML list. `"csv"` writes
+    them as `.csv`, with one row per event (columns as in `RunEvent`) and `key,value`
+    rows for the others. Its nested keys are dotted (`environment.torch`) and the
+    summary's header is `name,value`."""
 
     def __init__(
         self,
@@ -169,8 +167,8 @@ class LocalFileSink(OutputSink):
             raise FileExistsError(f"{self.run_dir} already holds a run")
         self.run_dir.mkdir(parents=True, exist_ok=True)
 
-        # Exclusive-create mode: if another sink claimed the directory since the
-        # check above, fail rather than write into its run. newline="" keeps line
+        # Exclusive-create mode fails rather than write into the run of another sink
+        # that claimed the directory since the check above. newline="" keeps line
         # endings as written, which CSV needs for quoted multi-line cells.
         events_path = self.run_dir / EVENTS_FILE_NAMES[file_format]
         try:
@@ -187,7 +185,7 @@ class LocalFileSink(OutputSink):
         self._last_scalar_values: dict[str, object] = {}
 
     def write(self, event: RunEvent) -> None:
-        """Write a RunEvent to the sink"""
+        """Writes a RunEvent to the sink."""
         self._append(format_event(event, self.file_format))  # fails before writing
         if event.kind == "scalar":
             self._last_scalar_values[event.name] = event.value
@@ -215,7 +213,7 @@ class LocalFileSink(OutputSink):
     def _write_record(
         self, stem: str, record: Mapping[str, object], key_header: str = "key"
     ) -> None:
-        # Written to a temporary file, then renamed: never seen half-written
+        # Written to a temporary file, then renamed, so never seen half-written
         write_text_atomic(
             self.run_dir / f"{stem}.{self.file_format}",
             format_record(record, self.file_format, key_header),
@@ -223,12 +221,11 @@ class LocalFileSink(OutputSink):
 
 
 class ConsoleSink(OutputSink):
-    """Prints one line per event, e.g. `[fit step 10] train/loss/total = 0.4321`.
-    A table is summarised (see `summarise`) unless its type defines its own str.
+    """Prints one line per event, e.g. `[fit step 10] train/loss/total = 0.4321`. A
+    table is summarised (see `summarise`) unless its type defines its own str.
 
-    Writes to a stream (stdout by default) rather than through `logging`: it is
-    the console destination, so logging configuration shouldn't hide it.
-    """
+    Writes to a stream (stdout by default) rather than through `logging`, so that
+    logging configuration doesn't hide it."""
 
     def __init__(self, output_stream: TextIO = sys.stdout):
         self.output_stream = output_stream

@@ -49,13 +49,13 @@ def test_weighted_kd_needs_the_labels() -> None:
         KD(weight=torch.ones(5))(Z_S, Z_T)
 
 
-# Two samples, T = 1. Row 0 (class 0): p_s = (1/2, 1/4, 1/4), p_t = (1/4, 1/2, 1/4).
-# Row 1 (class 1): p_s = (1/4, 1/2, 1/4), p_t = (1/4, 1/4, 1/2).
+# Two samples, T = 1. Row 0 (class 0) has p_s = (1/2, 1/4, 1/4), p_t = (1/4, 1/2, 1/4).
+# Row 1 (class 1) has p_s = (1/4, 1/2, 1/4), p_t = (1/4, 1/4, 1/2).
 P_S = torch.tensor([[0.5, 0.25, 0.25], [0.25, 0.5, 0.25]])
 P_T = torch.tensor([[0.25, 0.5, 0.25], [0.25, 0.25, 0.5]])
-# Both samples: KL((1/4, 3/4) || (1/2, 1/2))
+# Both samples give KL((1/4, 3/4) || (1/2, 1/2))
 TCKD = 0.25 * math.log(1 / 2) + 0.75 * math.log(3 / 2)
-# Both samples: KL((2/3, 1/3) || (1/2, 1/2))
+# Both samples give KL((2/3, 1/3) || (1/2, 1/2))
 NCKD = 2 / 3 * math.log(4 / 3) + 1 / 3 * math.log(2 / 3)
 
 
@@ -65,8 +65,8 @@ def test_dkd_has_a_known_value() -> None:
 
 
 def test_weighted_dkd_has_a_known_value() -> None:
-    # Sample 1's teacher agrees with its student, so its KL is 0: with weights 1 and
-    # 3, the loss is (1 * KL_0 + 3 * 0) / (1 + 3)
+    # Sample 1's teacher agrees with its student, so its KL is 0. With weights 1 and 3,
+    # the loss is (1 * KL_0 + 3 * 0) / (1 + 3)
     teacher = torch.stack([P_T[0], P_S[1]]).log()
     dkd = DKD(alpha=1.0, beta=2.0, weight=torch.tensor([1.0, 3.0, 5.0]))
     loss = dkd(P_S.log(), teacher, torch.tensor([0, 1]))
@@ -88,15 +88,16 @@ def test_the_two_terms_add_up(loss_class: type[DKD] | type[DIST]) -> None:
 
 
 def test_dist_has_a_known_value() -> None:
-    # Centred, row 0 is (2, -1, -1) / 12 and (-1, 2, -1) / 12: correlation -1/2, and
-    # likewise row 1
+    # Centred, row 0 is (2, -1, -1) / 12 and (-1, 2, -1) / 12, with correlation -1/2,
+    # and likewise row 1
     loss = DIST(beta=1.0, gamma=0.0)(P_S.log(), P_T.log())
     assert loss.item() == pytest.approx(1.5, rel=1e-5)
 
 
 def test_dist_has_a_known_value_at_nearly_uniform_predictions() -> None:
-    # Centred: a = (0.01, -0.01), b = (0.25, -0.25). |a| = 0.014 is below the floor of
-    # 0.1 * mean = 0.05, so the correlation is a.b / (0.05 |b|) = 0.2 * sqrt(2), not 1
+    # Centred, a = (0.01, -0.01) and b = (0.25, -0.25). |a| = 0.014 is below the floor
+    # of 0.1 * mean = 0.05, so the correlation is a.b / (0.05 |b|) = 0.2 * sqrt(2), not
+    # 1
     student, teacher = torch.tensor([[0.51, 0.49]]), torch.tensor([[0.75, 0.25]])
     loss = DIST(beta=1.0, gamma=0.0)(student.log(), teacher.log())
     assert loss.item() == pytest.approx(1 - 0.2 * math.sqrt(2), rel=1e-5)

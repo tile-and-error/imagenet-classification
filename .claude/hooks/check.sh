@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stop hook: ruff, then only the tests that an edit affects. Exit 2 sends the errors
+# Stop hook. ruff, then only the tests that an edit affects. Exit 2 sends the errors
 # back to Claude; exit 1 only shows them to the user, so a failure is retried once.
 cd "$CLAUDE_PROJECT_DIR" || exit 1
 fail=2
@@ -20,6 +20,6 @@ uv run ruff check -q . >&2 || status=$fail
 uv run ruff format --check -q . >&2 || status=$fail
 uv run pytest -q --no-cov "${tests[@]}" >&2
 code=$?
-[[ $code == 0 || $code == 5 ]] || status=$fail # 5: no test is affected
+[[ $code == 0 || $code == 5 ]] || status=$fail # 5 means no test is affected
 [[ $status == 0 ]] && echo "$python$other" > "$passed"
 exit $status

@@ -122,8 +122,8 @@ def improved(
     goal: Literal["max", "min"],
     min_delta: float = 0.0,
 ) -> bool:
-    """Check whether a new metric value is better than the previous best, given the
-    goal and a minimum"""
+    """Whether a new metric value beats the previous best by a minimum, given the
+    goal."""
     if best is None:
         return True
     return value > best + min_delta if goal == "max" else value < best - min_delta
@@ -158,8 +158,8 @@ class LossWeightSchedule(Callback):
         self.binding = state.loss.loss_bindings[names.index(self.binding_name)]
 
     def on_step_start(self, state: "TrainingState", batch: Batch) -> None:
-        # Changing a binding's float weight is safe: LossComposer reads it on every
-        # call. (Swapping its loss module is not; see lwfm/loss/losses.py.)
+        # Changing a binding's float weight is safe, as LossComposer reads it on every
+        # call. (Swapping its loss module is not. See lwfm/loss/losses.py.)
         assert self.binding is not None
         self.binding.weight = self.weight_at_step(state.global_step)
 
@@ -212,20 +212,19 @@ class EarlyStopping(Callback):
 
 
 class ModelCheckpoint(Callback):
-    """Saves one node's weights as `best.pt` whenever `monitored_metric` improves
-    (only if one is given). Saves the full training state as `last.pt` after each
-    validation (each epoch, without a val_loader), so a killed job can be resumed.
-    When fit ends, including after Ctrl-C or a crash (check `result.stop_reason` to
-    tell), saves `last.pt` again and the node's final weights as `last_weights.pt`.
+    """Saves one node's weights as `best.pt` whenever `monitored_metric` improves (only
+    if one is given). Saves the full training state as `last.pt` after each validation
+    (each epoch, without a val_loader), so a killed job can be resumed. When fit ends,
+    including after Ctrl-C or a crash (check `result.stop_reason` to tell), saves
+    `last.pt` again and the node's final weights as `last_weights.pt`.
 
-    `best.pt` and `last_weights.pt` hold `deployable_model(node).state_dict()`
-    alone: no teachers or training-only nodes, so they load into a fresh module and
-    their size is the model's size. `last.pt` is for resuming and inspection.
+    `best.pt` and `last_weights.pt` hold only `deployable_model(node).state_dict()`,
+    without teachers or training-only nodes, so they load into a fresh module and their
+    size is the model's size. `last.pt` is for resuming and inspection.
 
-    Files go in `run_dir/subdir`. Each save is written atomically, then announced as
-    an `artifact` event whose path is relative to `run_dir`, so the run directory can
-    be moved without breaking its records.
-    """
+    Files go in `run_dir/subdir`. Each save is written atomically, then announced as an
+    `artifact` event whose path is relative to `run_dir`, so the run directory can be
+    moved without breaking its records."""
 
     def __init__(
         self,
@@ -274,7 +273,7 @@ class ModelCheckpoint(Callback):
                 state, self._node_weights(state), self.best_path, "checkpoint/best"
             )
 
-    # Not on_validation_end: last.pt holds every callback's state, and those listed
+    # Not on_validation_end, as last.pt holds every callback's state, and those listed
     # after this one would not have updated theirs yet
     def on_checkpoint(self, state: "TrainingState") -> None:
         if self.save_last:
@@ -283,8 +282,8 @@ class ModelCheckpoint(Callback):
     def on_fit_end(self, state: "TrainingState", result: "TrainingResult") -> None:
         if self.save_last:
             # After an exception or Ctrl-C between a forward pass and its optimizer
-            # step, BatchNorm statistics already include that batch, which a resumed
-            # fit then runs again: it is not exact, unlike after a hard kill
+            # step, BatchNorm statistics already include that batch, which a resumed fit
+            # then runs again. So it is not exact, unlike after a hard kill
             self.on_checkpoint(state)
             self._save(
                 state,
@@ -294,7 +293,7 @@ class ModelCheckpoint(Callback):
             )
 
     def _node_weights(self, state: "TrainingState") -> dict[str, Tensor]:
-        # The deployable module only: no teachers, no training-only projectors
+        # The deployable module only, without teachers or training-only projectors
         return state.graph.deployable_model(self.node).state_dict()
 
     def _save(
@@ -344,7 +343,7 @@ class RestoreBestWeights(Callback):
         if improved(value, self.best_value, self.goal):
             weights = state.graph.deployable_model(self.node).state_dict()
             self.best_value = value
-            # clone: state_dict tensors share memory with the weights still training
+            # clone, as state_dict tensors share memory with the weights still training
             self.best_weights = {
                 name: t.detach().clone() for name, t in weights.items()
             }
@@ -356,11 +355,10 @@ class RestoreBestWeights(Callback):
 
 class EMAUpdate(Callback):
     """After every optimizer step, moves the `target` node's weights towards the
-    `source` node's: target <- m * target + (1 - m) * source.
+    `source` node's, by target <- m * target + (1 - m) * source.
 
-    For mean-teacher or DINO-style self-distillation, where the target is a frozen
-    copy of the source. Buffers (e.g. BatchNorm statistics) are copied, not averaged.
-    """
+    For mean-teacher or DINO-style self-distillation, where the target is a frozen copy
+    of the source. Buffers (e.g. BatchNorm statistics) are copied, not averaged."""
 
     def __init__(self, student_name: str, teacher_name: str, momentum: float = 0.996):
         if not 0.0 <= momentum <= 1.0:
@@ -383,14 +381,14 @@ class EMAUpdate(Callback):
     @torch.no_grad()
     def on_after_optimizer_step(self, state: "TrainingState") -> None:
         student, teacher = self._modules(state)
-        # Parameters (learned weights): averaged, so the teacher changes smoothly
+        # Average parameters (learned weights), so the teacher changes smoothly
         for p_target, p_source in zip(
             teacher.parameters(), student.parameters(), strict=True
         ):
-            # lerp_: t + (1 - m) * (s - t) = m * t + (1 - m) * s
+            # lerp_ gives t + (1 - m) * (s - t) = m * t + (1 - m) * s
             p_target.lerp_(p_source, 1.0 - self.momentum)
-        # Buffers (e.g. BatchNorm running stats): copied. The frozen teacher never
-        # updates its own, and integer ones (num_batches_tracked) can't be averaged
+        # Copy buffers (e.g. BatchNorm running stats). The frozen teacher never updates
+        # its own, and integer ones (num_batches_tracked) can't be averaged
         for b_target, b_source in zip(
             teacher.buffers(), student.buffers(), strict=True
         ):

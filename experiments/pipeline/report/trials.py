@@ -3,9 +3,9 @@
     run, path, name, seed, epochs, smoke, finished
     device, dtypes      what the costs were measured on, and the weights' dtypes
     missing_parent      the run it was resumed from, if that folder is not there
-    config              the settings as text: equal for trials that differ only by seed
+    config              the settings as text, equal for trials that differ only by seed
     student             likewise, but only settings that may change the deployed model
-    <entry>.<param>     settings, by the addresses sweeps use: kd.weight, optimizer.lr
+    <entry>.<param>     settings, by the addresses sweeps use, e.g. kd.weight
     eval/<split>/<m>    final quality metrics
     benchmark/<m>       cost metrics, if the run measured any
     train/<m>           last logged training values
@@ -24,7 +24,7 @@ from lwfm.results.sinks import flatten
 type Setting = str | int | float | bool
 type Json = Setting | None | list[Json] | dict[str, Json]
 
-# Benchmark metrics that are counted, not timed: the same on every device and repeat
+# Benchmark metrics that are counted, not timed, so the same on every device and repeat
 EXACT_COSTS = ("params_m", "size_mb", "gflops")
 MEASURED_ON = "benchmark/measured_on"  # a message, e.g. "cuda:0, float32, qint8"
 
@@ -36,15 +36,15 @@ def load_trials(root: Path) -> pd.DataFrame:
 
 
 def count_unfinished(root: Path, completed: pd.DataFrame) -> int:
-    """Trials that failed, stopped or are still running, apart from those that a
-    completed trial carried on."""
+    """Trials that failed, stopped or are still running, except those that a completed
+    trial carried on."""
     resumed = {parent for path in completed["path"] for parent in _ancestors(path)}
     folders = {status.parent for status in root.resolve().rglob("status.json")}
     return sum(run_status(folder) != "completed" for folder in folders - resumed)
 
 
 def latest_per_seed(trials: pd.DataFrame) -> pd.DataFrame:
-    """Drops all but the newest of the trials with the same settings and seed, so a
+    """Keeps only the newest of the trials with the same settings and seed, so a
     repeated or copied run does not count as another seed."""
     newest_last = trials.sort_values("finished", kind="stable")
     return newest_last.drop_duplicates(["config", "seed"], keep="last").sort_index()
@@ -66,8 +66,8 @@ def same_student(trials: pd.DataFrame) -> list[str]:
 
 
 def history(run_dir: Path) -> pd.DataFrame:
-    """Every scalar a trial logged, in order, as columns name, step and value. The
-    step is NaN for a stage after training. Includes the runs it was resumed from."""
+    """Every scalar a trial logged, in order, as columns name, step and value. The step
+    is NaN for a stage after training. Includes the runs it was resumed from."""
     return _scalars(_events(run_dir))
 
 
@@ -92,7 +92,7 @@ def _events(run_dir: Path) -> pd.DataFrame:
         return table
     earlier = _events(parents[0])
     starts = [e["step"] for e in events if e["name"] == "trainer/settings"]
-    if len(starts) > 0:  # training carried on from here: later steps were run again
+    if len(starts) > 0:  # training carried on from here, so later steps were run again
         earlier = earlier.drop(earlier.index[earlier["step"] > starts[0]])
     return pd.concat([earlier, table], ignore_index=True)
 
@@ -105,7 +105,7 @@ def _measured_on(events: pd.DataFrame) -> dict[str, str | None]:
         return {"device": "unknown device" if has_costs else None, "dtypes": None}
     last = recorded.iloc[-1]
     device, _, dtypes = last["value"].partition(", ")
-    # Of the run that measured it: a resumed trial may have changed machine
+    # Of the run that measured it, as a resumed trial may have changed machine
     manifest = json.loads((last["path"] / "manifest.json").read_text())
     gpu, platform = (manifest["environment"][k] for k in ("cuda_device", "platform"))
     # The manifest names only the first GPU
@@ -163,8 +163,8 @@ def _key(settings: dict[str, Setting]) -> str:
 
 
 def _student_config(config: dict[str, Json]) -> dict[str, Json]:
-    """The config without what is known not to change the deployed model, so that a new
-    way to compress it separates trials by default."""
+    """The config without what is known not to change the deployed model, so a new way
+    to compress it separates trials by default."""
     models = config["models"]
     assert isinstance(models, dict)
     kept: dict[str, Json] = {}
@@ -181,8 +181,8 @@ def _student_config(config: dict[str, Json]) -> dict[str, Json]:
 
 
 def _settings(config: dict[str, Json]) -> dict[str, Setting]:
-    """The config by address. Unset (null) options are left out, so an option added to
-    the schema later does not separate old trials from new ones."""
+    """The config by address. Leaves out unset (null) options, so one added to the
+    schema later does not separate old trials from new ones."""
     entries: dict[str, Json] = {}
     for section, value in config.items():
         if section == "recipe":
@@ -204,8 +204,7 @@ def _settings(config: dict[str, Json]) -> dict[str, Setting]:
 
 
 def _ancestors(run_dir: Path) -> list[Path]:
-    """The runs a trial was resumed from, newest first. If one is missing, it is the
-    last."""
+    """The runs a trial was resumed from, newest first. A missing one ends the list."""
     record_file = run_dir / "experiment.json"
     if not record_file.exists():
         return []

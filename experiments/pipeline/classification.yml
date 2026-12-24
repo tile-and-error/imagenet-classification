@@ -1,43 +1,43 @@
-# Image classification: every technique, model and loss there is. A sweep (sweeps.py)
+# Image classification with every technique, model and loss. A sweep (sweeps.py)
 # picks among them by setting `<entry>.<param>` values; experiments/utils holds the
 # factories.
 #     python -m experiments.pipeline.run classification --sweep e1_logit_kd
 #     python -m experiments.pipeline.run classification   # as written below
-# As written: logit KD from a ResNet-50 to a ResNet-18, with T = 4 and alpha = 0.9.
+# As written, logit KD from a ResNet-50 to a ResNet-18, with T = 4 and alpha = 0.9.
 #
 # A loss with weight 0 is off. run.py then leaves out the models that only it reads,
-# and the metrics on them, provided the loss is off in every row of the sweep: one row
+# and the metrics on them, provided the loss is off in every row of the sweep. One row
 # that uses a teacher makes every row pay for its forward pass. To compare teachers,
 # vary teacher.name rather than adding an entry per teacher.
 schema_version: 1
 name: classification # a sweep's runs go to runs/classification_<sweep>/
 # One seed only ranks settings. To confirm the best, run it as a new sweep with seeds
-# [1, 2, 3]: seed 0 would repeat the trial that was picked for its high score
+# [1, 2, 3], as seed 0 would repeat the trial that was picked for its high score
 seeds: [0]
 
 models:
-  student: # make_student(*, name): normalise, then the net, trained from scratch
+  student: # make_student(*, name) normalises, then the net, trained from scratch
     inputs: [inputs.image]
     outputs: [logits, embed]
     deploy: true
     params:
       name: resnet18 # resnet18 (embed size 512) or vit_ti (192)
-  teacher: # make_teacher(*, name, variant): resize to 224, normalise, pretrained net
+  teacher: # make_teacher(*, name, variant) resizes to 224, normalises, pretrained net
     inputs: [inputs.image] # the same augmented view as the student
     outputs: [logits, embed]
     frozen: true
     params:
-      # Embed size, ImageNet-1k top-1 (%): resnet50 2048, 80.9; resnet34 512, 73.3;
+      # Embed size and ImageNet-1k top-1 (%). resnet50 2048, 80.9; resnet34 512, 73.3;
       # vit_b16 768, 81.1; vit_b16_swag 768, 81.9; dinov2_b14 768, 84.5
       name: resnet50 # with cos or mse, also set projector.out_dim and mse.teacher
-      variant: logits # logits, or linear or mlp: a head fitted per teacher first
-  projector: # Linear + LayerNorm: student -> teacher embedding space, for cos and mse
+      variant: logits # logits, or linear or mlp for a head fitted per teacher first
+  projector: # Linear + LayerNorm, student -> teacher embedding space, for cos and mse
     inputs: [student.embed]
     outputs: [embed]
     params:
       in_dim: 512 # the student's embed size
       out_dim: 2048 # the teacher's embed size
-  probe: # Linear on the detached embedding: its loss never trains the student
+  probe: # Linear on the detached embedding, so its loss never trains the student
     inputs: [student.embed]
     outputs: [logits]
     params:
@@ -54,24 +54,24 @@ losses:
       weight: 0.9 # alpha
       T: 4.0
       class_weighted: false
-  dkd: # make_dkd(*, alpha, beta, T, class_weighted) -> DKD: target-class and
+  dkd: # make_dkd(*, alpha, beta, T, class_weighted) -> DKD, target-class and
     # non-target-class KL, weighted separately
-    # Starts at full weight: the framework can't apply a loss ramp from YAML yet (F-05)
+    # Starts at full weight, as lwfm can't apply a loss ramp from YAML yet (F-05)
     inputs: [student.logits, teacher.logits, targets.class]
     params:
       weight: 0.0
-      alpha: 1.0 # target-class term; the official code's ImageNet value (paper: 0.5)
+      alpha: 1.0 # target-class term; the official code's ImageNet value (paper 0.5)
       beta: 0.5 # non-target-class term; ImageNet 0.5 to 2 at T = 1, CIFAR-100 2 to 8 at 4
       T: 1.0
       class_weighted: false # the same as KD's, to compare the two fairly
-  dist: # DIST: matches correlations rather than exact probabilities
+  dist: # DIST matches correlations rather than exact probabilities
     inputs: [student.logits, teacher.logits]
     params:
       weight: 0.0 # 2.0 in the paper, with ce.weight 1.0
       beta: 1.0 # across classes, per image
       gamma: 1.0 # across images, per class
       T: 1.0 # the official code's for ImageNet; 4.0 for CIFAR-100
-  cos: # EmbedCos: 1 - cosine similarity
+  cos: # EmbedCos, 1 - cosine similarity
     inputs: [projector.embed, teacher.embed]
     params:
       weight: 0.0
@@ -79,14 +79,14 @@ losses:
     inputs: [projector.embed, teacher.embed]
     params:
       weight: 0.0
-      teacher: resnet50 # whose statistics to use: run.py checks it matches teacher.name
+      teacher: resnet50 # whose statistics to use. run.py checks it matches teacher.name
   probe_ce: # class-weighted cross-entropy, training the probe only
     inputs: [probe.logits, targets.class]
     params:
       weight: 0.0 # 1.0 to measure embedding quality
 
 metrics:
-  bal_acc: # macro recall: always predicting "other" scores only 1/11
+  bal_acc: # macro recall, where always predicting "other" scores only 1/11
     inputs: [student.logits, targets.class]
   macro_f1:
     inputs: [student.logits, targets.class]
@@ -111,7 +111,7 @@ scheduler: # make_scheduler(optimizer, *, schedule, total_steps, warmup_steps)
     warmup_steps: 340 # 5 epochs; cosine only
 
 objective:
-  metric: val/bal_acc # a sweep may name another: see sweeps.py
+  metric: val/bal_acc # a sweep may name another (see sweeps.py)
   goal: max
 
 training:

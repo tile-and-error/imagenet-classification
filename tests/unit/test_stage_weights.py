@@ -1,8 +1,8 @@
-"""Which weights a stage scores: those its `weights` names, `<fit>.best` or
+"""Which weights a stage scores. They must be those its `weights` names, `<fit>.best` or
 `<fit>.last`, however training ended up and whether or not the trial was resumed.
 
-The metrics are the mean logits of the student and of a training-only probe on it.
-They change at every step, so equal scores mean equal weights."""
+The metrics are the mean logits of the student and of a training-only probe on it. They
+change at every step, so equal scores mean equal weights."""
 
 import json
 from collections.abc import Callable, Mapping
@@ -192,7 +192,7 @@ def test_a_resume_without_the_earlier_best_weights_says_so(tmp_path: Path) -> No
     experiment = config(FIT, evaluate("fit.best"))
     trial_dir = killed(tmp_path / "killed", experiment, crash="fit")
     fit_dir = trial_dir / "checkpoints/fit"
-    # As before lwfm saved best.pt: no weights, and no best value in last.pt
+    # As before lwfm saved best.pt, with no weights, and no best value in last.pt
     for best in fit_dir.glob("*/best.pt"):
         best.unlink()
     last = torch.load(fit_dir / "student/last.pt", weights_only=True)
