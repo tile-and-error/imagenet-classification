@@ -171,8 +171,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         sweep = SWEEPS[args.sweep]
         config, rows = for_sweep(config, args.sweep, sweep), sweep.rows
     check_mse_teacher(config, rows)
-    kept = drop_unused(config, rows)  # checks every address against the full YAML
-    if rows is not None:
+    kept = drop_unused(config, rows)
+    if rows is not None:  # drop the sweep's settings for the models just dropped
         rows = drop_unused_columns(rows, config, kept)
     run_config(kept, make_data(), rows)
 

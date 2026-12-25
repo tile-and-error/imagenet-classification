@@ -78,7 +78,7 @@ class CallbackConfig(StrictConfig):
 
 
 class ObjectiveConfig(StrictConfig):
-    metric: Annotated[str, Field(pattern=r"^val/[^/]+$")]
+    metric: Annotated[str, Field(pattern=r"^val/[^/]+$")]  # always prefixed with "val/"
     goal: Literal["max", "min"]
 
 
