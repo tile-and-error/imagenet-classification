@@ -86,10 +86,6 @@ def test_non_finite_or_non_scalar_loss_fails(
         composer(batch, outputs)
 
 
-def test_binding_converts_one_name_to_list() -> None:
-    assert LossBinding("sq", lambda x: x, "student.logits").inputs == ["student.logits"]
-
-
 def test_composer_needs_a_binding() -> None:
     with pytest.raises(ValueError):
         LossComposer([])

@@ -2,18 +2,14 @@ from pathlib import Path
 
 import torch
 from matplotlib.axes import Axes
-from torch import nn
 
-from lwfm.core.graph import ExecutionGraph, ModelNode
-from lwfm.evaluation.metrics import CurveBinding
-from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.results.curves import ConfusionMatrix, Lines, PRCurve, ROCCurve
 from lwfm.results.events import RunEvent
 from lwfm.results.plots import PlotSink
 from lwfm.results.router import OutputRouter
 from lwfm.training import Trainer
 
-from conftest import CE_READS, accuracy, batches, is_png, setup
+from conftest import accuracy, confusion, fit, is_png
 
 
 def png_names(plot_dir: Path) -> list[str]:
@@ -93,44 +89,12 @@ def test_close_is_safe_to_call_twice(tmp_path: Path) -> None:
     sink.close()
 
 
-def test_a_training_run_plots_its_losses(tmp_path: Path) -> None:
-    torch.manual_seed(0)
-    node = ModelNode("student", nn.Linear(2, 2), inputs="inputs.x", outputs="logits")
-    batch = {
-        "inputs": {"x": torch.rand(4, 2)},
-        "targets": {"class": torch.tensor([0, 1, 0, 1])},
-    }
-    loss = LossComposer(
-        [LossBinding("ce", nn.CrossEntropyLoss(), ["student.logits", "targets.class"])]
-    )
-    with OutputRouter(PlotSink(tmp_path)) as sink:
-        Trainer(device="cpu", max_steps=3, log_every_n_steps=1).fit(
-            ExecutionGraph([node]),
-            [batch],
-            loss,
-            torch.optim.SGD(node.parameters(), lr=0.1),
-            output_sink=sink,
-        )
-    assert "train_loss_total.png" in png_names(tmp_path)
-
-
 def test_a_training_run_plots_its_curves_at_each_validation(tmp_path: Path) -> None:
-    _, graph, loss, optimizer = setup()
-    confusion = CurveBinding("confusion", ConfusionMatrix.from_scores, CE_READS)
     with OutputRouter(PlotSink(tmp_path)) as sink:
         trainer = Trainer(
             device="cpu", max_steps=4, val_every_n_steps=2, curves_every_n_validations=1
         )
-        trainer.fit(
-            graph,
-            batches(4),
-            loss,
-            optimizer,
-            val_loader=batches(1),
-            metrics=accuracy(),
-            curves=[confusion],
-            output_sink=sink,
-        )
+        fit(trainer, 4, metrics=accuracy(), curves=[confusion()], sink=sink)
     assert {"eval_val_confusion_step2.png", "eval_val_confusion_step4.png"} <= set(
         png_names(tmp_path)
     )

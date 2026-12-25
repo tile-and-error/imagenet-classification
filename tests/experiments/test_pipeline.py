@@ -1,0 +1,398 @@
+"""The pipeline, built on a tiny fake dataset with small networks in place of
+the real ones, and one trial run, interrupted and resumed. Nothing is downloaded. The
+cluster scripts run with stand-ins for ssh, sbatch and the job's python."""
+
+import json
+import runpy
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from copy import copy
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+from helpers import EMBED, write_images
+from torch import Tensor, nn
+from torch.utils.data import DataLoader
+
+from experiments.kd import run as kd
+from experiments.pipeline import run as pipeline
+from experiments.utils import runner
+from experiments.utils.data import images, splits
+from experiments.utils.data.datasets import DATASETS
+from experiments.utils.models import teachers
+from experiments.utils.models.students import STUDENTS
+from experiments.utils.models.teachers import TEACHERS
+from lwfm.core.config import ExperimentConfig
+from lwfm.orchestration.experiment import Experiment, Trial
+from lwfm.orchestration.runcontext import RunRecord
+from lwfm.training.trainer import seed_everything
+
+type Launch = Callable[[], None]
+type Build = Callable[[Launch], Iterator[Trial]]
+
+
+class TinyNet(nn.Module):
+    def __init__(self, dim: int, num_classes: int):
+        super().__init__()
+        self.embed, self.fc = nn.Linear(3, dim), nn.Linear(dim, num_classes)
+
+    def forward(self, x: Tensor) -> dict[str, Tensor]:
+        embed = self.embed(x.mean((2, 3)))
+        return {"logits": self.fc(embed), "embed": embed}
+
+
+def tiny_student(dim: int, num_classes: int, image_size: int) -> nn.Module:
+    return TinyNet(dim, num_classes)
+
+
+full_loader = images.ImageData.loader
+
+
+def small_loader(
+    data: images.ImageData, split: str, *, train: bool = False
+) -> DataLoader:
+    """The loader of a copy with small batches and no workers, so that `data` keeps
+    the settings the command gave it."""
+    small = copy(data)
+    small.batch_size, small.eval_batch_size, small.workers = 16, 16, 0
+    return full_loader(small, split, train=train)
+
+
+@pytest.fixture(scope="module")
+def image_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("tiny-imagenet")
+    # 18 of these classes have no ImageNet-1k equivalent
+    write_images(root, classes=70, train=4, test=1)
+    return root
+
+
+@pytest.fixture
+def runs(image_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Makes the commands use the tiny dataset and networks. Returns the runs folder."""
+    spec = replace(DATASETS["tiny-imagenet"], root=image_root)
+    monkeypatch.setitem(DATASETS, "tiny-imagenet", spec)
+    monkeypatch.setattr(splits, "REPO", tmp_path)  # where manifests are written
+    monkeypatch.setattr(runner, "RUNS", tmp_path / "runs")
+    for module in (runner, teachers):
+        monkeypatch.setattr(module, "pick_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(images.ImageData, "loader", small_loader)
+    for name in STUDENTS:
+        monkeypatch.setitem(STUDENTS, name, partial(tiny_student, EMBED[name]))
+    for name in TEACHERS:
+        monkeypatch.setitem(TEACHERS, name, partial(TinyNet, EMBED[name], 1000))
+    return tmp_path / "runs"
+
+
+@pytest.fixture
+def build(runs: Path, monkeypatch: pytest.MonkeyPatch) -> Build:
+    """Calls a command's main(), and returns the trials it would have run."""
+    launched: list[Experiment] = []
+    monkeypatch.setattr(
+        Experiment, "run", lambda experiment: launched.append(experiment)
+    )
+
+    def trials(launch: Launch) -> Iterator[Trial]:
+        launch()
+        return iter(launched.pop())
+
+    return trials
+
+
+def first_losses(trial: Trial) -> dict[str, Tensor]:
+    """Each loss term, and the total, on the trial's first training batch."""
+    context = trial.context
+    seed_everything(context.seed)
+    batch = next(iter(context.data_module.train_dataloader()))
+    total, terms = context.loss_composer(batch, context.execution_graph(batch))
+    return terms | {"total": total.detach()}
+
+
+def test_kd_e2_still_builds_with_the_shared_factories(build: Build) -> None:
+    # Its YAML sets neither dkd.T nor dkd.class_weighted
+    trials = [first_losses(trial).keys() for trial in build(lambda: kd.main("e2"))]
+    on = [{"ce", "kd"}, {"ce", "dkd"}, {"ce", "dkd"}, {"ce", "dist"}]
+    assert trials == [names | {"total"} for names in on]
+
+
+def test_as_written_is_one_trial_without_unused_models(
+    build: Build,
+) -> None:
+    (trial,) = build(lambda: pipeline.main(["classification"]))
+    assert set(trial.context.config.models) == {"student", "teacher"}
+    assert set(first_losses(trial)) == {"ce", "kd", "total"}
+
+
+def test_tasks_are_yml_and_yaml_files(tmp_path: Path) -> None:
+    (tmp_path / "smoke").mkdir()
+    for name in ("a.yml", "smoke/b.yaml", "notes.md"):
+        (tmp_path / name).touch()
+    # A copy of run.py lists the files beside it
+    script: str = str(shutil.copy(pipeline.__file__, tmp_path))
+    assert runpy.run_path(script)["TASKS"] == {
+        "a": tmp_path / "a.yml",
+        "smoke/b": tmp_path / "smoke/b.yaml",
+    }
+
+
+def test_smoke_file_differs_from_the_full_one_only_in_length() -> None:
+    folder = Path(pipeline.__file__).parent
+    full, smoke = (
+        yaml.safe_load((folder / name).read_text())
+        for name in ("classification.yml", "smoke/classification.yml")
+    )
+    for raw in (full, smoke):
+        del raw["name"], raw["training"]["max_epochs"]
+        del raw["scheduler"]["params"]["total_steps"]
+        del raw["scheduler"]["params"]["warmup_steps"]
+    assert smoke == full
+
+
+CONFIG = """
+schema_version: 1
+name: tiny
+seeds: [0]
+models:
+  student: {inputs: [inputs.image], outputs: [logits, embed], deploy: true}
+  teacher: {inputs: [inputs.image], outputs: [embed], frozen: true}
+  projector: {inputs: [student.embed], outputs: [embed]}
+losses:
+  ce: {inputs: [student.logits, targets.class], params: {weight: 1.0}}
+  cos: {inputs: [projector.embed, teacher.embed], params: {weight: 0.0}}
+metrics:
+  top1: {inputs: [student.logits, targets.class]}
+  embed_cos: {inputs: [projector.embed, teacher.embed]}
+optimizer: {}
+objective: {metric: val/top1, goal: max}
+training: {max_steps: 1}
+"""
+
+
+def test_drop_unused_leaves_out_models_that_no_row_needs() -> None:
+    config = ExperimentConfig.model_validate(yaml.safe_load(CONFIG))
+    for rows in (None, {"ce.weight": [1.0, 0.5]}):
+        dropped = pipeline.drop_unused(config, rows)
+        assert set(dropped.models) == {"student"}
+        assert set(dropped.metrics) == {"top1"}
+
+
+def test_drop_unused_keeps_everything_one_row_needs() -> None:
+    config = ExperimentConfig.model_validate(yaml.safe_load(CONFIG))
+    assert pipeline.drop_unused(config, {"cos.weight": [0.0, 1.0]}) == config
+
+
+def test_drop_unused_keeps_what_a_needed_model_reads() -> None:
+    raw = yaml.safe_load(CONFIG)
+    raw["models"]["a"] = {"inputs": ["inputs.image"], "outputs": ["x"]}
+    raw["models"]["b"] = {"inputs": ["a.x"], "outputs": ["y"]}
+    raw["losses"]["on_b"] = {
+        "inputs": ["b.y", "targets.class"],
+        "params": {"weight": 1.0},
+    }
+    config = ExperimentConfig.model_validate(raw)
+    assert set(pipeline.drop_unused(config).models) == {"student", "a", "b"}
+
+
+MSE_CONFIG = """
+schema_version: 1
+name: tiny
+seeds: [0]
+models:
+  student: {inputs: [inputs.image], outputs: [embed], deploy: true}
+  teacher:
+    {inputs: [inputs.image], outputs: [embed], frozen: true, params: {name: vit_b16}}
+losses:
+  mse:
+    inputs: [student.embed, teacher.embed]
+    params: {weight: 1.0, teacher: dinov2_b14}
+metrics:
+  cos: {inputs: [student.embed, teacher.embed]}
+optimizer: {}
+objective: {metric: val/cos, goal: max}
+training: {max_steps: 1}
+"""
+
+
+def test_mse_must_use_the_statistics_of_its_own_teacher() -> None:
+    config = ExperimentConfig.model_validate(yaml.safe_load(MSE_CONFIG))
+    with pytest.raises(ValueError, match="mse.teacher is dinov2_b14"):
+        pipeline.check_mse_teacher(config)
+    with pytest.raises(ValueError, match="trial 1"):
+        names = ["dinov2_b14", "vit_b16"]
+        pipeline.check_mse_teacher(config, {"teacher.name": names})
+    pipeline.check_mse_teacher(config, {"mse.weight": [0.0]})  # off
+    pipeline.check_mse_teacher(config, {"mse.teacher": ["vit_b16"]})
+
+
+# --- running and resuming a trial -----------------------------------------------
+
+
+COSTS = {"benchmark/params_m", "benchmark/size_mb", "benchmark/gflops"}  # not timings
+
+
+def only_trial(runs: Path) -> Path:
+    (trial_dir,) = (runs / "smoke_classification").glob("*/t000_s0")
+    return trial_dir
+
+
+def summary(trial_dir: Path) -> dict[str, float]:
+    return json.loads((trial_dir / "summary.json").read_text())
+
+
+def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
+    runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline.main(["smoke/classification"])
+    unbroken = only_trial(runs)
+    assert summary(unbroken).keys() >= {*COSTS, "benchmark/latency_ms_median"}
+
+    # Ctrl-C part-way through the only epoch, of nine batches
+    train_step = TinyNet.forward
+    seen = 0
+
+    def interrupted_step(net: TinyNet, x: Tensor) -> dict[str, Tensor]:
+        nonlocal seen
+        seen += net.training and torch.is_grad_enabled()
+        if seen == 4:
+            raise KeyboardInterrupt
+        return train_step(net, x)
+
+    monkeypatch.setattr(runner, "RUNS", tmp_path / "interrupted")
+    with monkeypatch.context() as patch:
+        patch.setattr(TinyNet, "forward", interrupted_step)
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.main(["smoke/classification"])
+    stopped = only_trial(tmp_path / "interrupted")
+    assert RunRecord.load(stopped).completed_stages == []
+    last = torch.load(stopped / "checkpoints/fit/student/last.pt")
+    assert 0 < last["global_step"] < 9
+    # An earlier start time, as the resumed trial may begin within the same second
+    earlier = stopped.parent.rename(stopped.parents[1] / "2000-01-01_00-00-00")
+    pipeline.main(["--resume", f"{earlier.parent.name}/{earlier.name}/t000_s0"])
+
+    shutil.move(earlier, tmp_path / "moved")
+    resumed = only_trial(tmp_path / "interrupted")
+    before, after = RunRecord.load(unbroken), RunRecord.load(resumed)
+    assert after.resumed_from == earlier / "t000_s0"
+    assert after.completed_stages == ["fit", "evaluate", "benchmark"]
+    assert (after.config, after.seed) == (before.config, before.seed)
+    # The same split and batches, so the same weights and scores
+    weights = "checkpoints/fit/student/last_weights.pt"
+    torch.testing.assert_close(
+        torch.load(resumed / weights), torch.load(unbroken / weights), rtol=0, atol=0
+    )
+    scores = {name for name in summary(unbroken) if name.startswith("eval/")}
+    assert len(scores) > 0
+    for name in scores | COSTS:
+        assert summary(resumed)[name] == summary(unbroken)[name]
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        ([], "give a task"),
+        (["clasification", "--sweep", "kd/smoke"], "invalid choice: 'clasification'"),
+        (["smoke/classification.yml"], "invalid choice"),
+        (["classification", "--sweep", "e1"], "invalid choice: 'e1'"),
+        (["classification", "--sweep"], "expected one argument"),
+        (["classification", "e2", "--sweep", "kd/smoke"], "unrecognized arguments: e2"),
+        (["classification", "--resume", "a/b/t000_s0"], "takes no task or sweep"),
+        (["--sweep", "kd/smoke", "--resume", "a/b/t000_s0"], "takes no task or sweep"),
+    ],
+)
+def test_parse_args_rejects_bad_arguments(
+    capsys: pytest.CaptureFixture[str], argv: list[str], message: str
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        pipeline.parse_args(argv)
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+# --- cluster scripts ------------------------------------------------------------
+
+
+SCRIPTS = Path(pipeline.__file__).parent
+
+
+def submit(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Runs submit.sh with a "cluster" under `home`. ssh, sbatch and the job's python
+    write what they were given to host, options and command there.
+
+    Each call takes seconds, as the script's argument check imports torch, so test the
+    arguments themselves on parse_args."""
+    repo, fakes = home / "imagenet-classification", home / "bin"
+    (repo / ".venv/bin").mkdir(parents=True)
+    (repo / ".venv/bin/activate").touch()
+    (repo / "experiments").symlink_to(SCRIPTS.parent)
+    fakes.mkdir()
+    for name, body in {
+        "uv": f'shift 2; exec "{sys.executable}" "$@"',  # uv run python ...
+        "ssh": 'echo "$@" > ~/host; exec bash -s',  # the "remote" shell, here
+        # Options go to a file; the script is run with its arguments, as a job would
+        "sbatch": """while [[ $1 == --* ]]; do echo "$1" >> ~/options; shift; done
+            exec bash "$@" 2> /dev/null""",
+        "python": "[[ $1 == -c ]] || printf '%s\\n' \"$@\" > ~/command",
+    }.items():
+        (fakes / name).write_text(f"#!/bin/bash\n{body}\n")
+        (fakes / name).chmod(0o755)
+    return subprocess.run(
+        ["bash", SCRIPTS / "submit.sh", *args],
+        env={"HOME": str(home), "PATH": f"{fakes}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "job"),
+    [
+        (
+            ["smoke/classification", "--sweep", "kd/smoke"],
+            "pipeline-smoke-classification-sweep-kd-smoke",
+        ),
+        (
+            ["--resume", "it's; $(a) b/2026-01-01_00-00-00/t000_s0"],
+            "pipeline-resume-it-s-a-b-2026-01-01_00-00-00-t000_s0",
+        ),
+    ],
+)
+def test_submit_queues_run_py_with_its_arguments(
+    tmp_path: Path, args: list[str], job: str
+) -> None:
+    runs = tmp_path / "imagenet-classification-runs"
+    if args[0] == "--resume":
+        (runs / args[1]).mkdir(parents=True)
+        (runs / args[1] / "experiment.json").touch()
+
+    result = submit(tmp_path, args)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "host").read_text() == "kudu bash -ls\n"
+    assert (runs / "logs").is_dir()
+    assert (tmp_path / "options").read_text().splitlines() == [
+        f"--job-name={job}",
+        f"--output={runs}/logs/%x_%j.out",
+        f"--error={runs}/logs/%x_%j.err",
+    ]
+    command = ["-u", "-m", "experiments.pipeline.run", *args]
+    assert (tmp_path / "command").read_text().splitlines() == command
+
+
+def test_submit_stops_at_bad_arguments(tmp_path: Path) -> None:
+    result = submit(tmp_path, ["classification", "--sweep", "e1"])
+    assert result.returncode != 0
+    assert "invalid choice: 'e1'" in result.stderr
+    assert not (tmp_path / "host").exists()  # never reached the cluster
+
+
+def test_submit_does_not_queue_a_missing_trial(tmp_path: Path) -> None:
+    result = submit(tmp_path, ["--resume", "a/b/t000_s0"])
+    assert result.returncode != 0
+    assert "no trial to resume" in result.stderr
+    assert not (tmp_path / "options").exists()

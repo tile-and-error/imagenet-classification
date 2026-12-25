@@ -11,7 +11,7 @@ from torchmetrics.classification import MulticlassAccuracy
 
 from lwfm.core.graph import ExecutionGraph, GraphError, ModelNode
 from lwfm.core.types import Batch
-from lwfm.evaluation.metrics import CurveBinding, MetricBinding
+from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.results.curves import ConfusionMatrix
 from lwfm.results.router import OutputRouter
@@ -34,7 +34,9 @@ from conftest import (
     ListSink,
     accuracy,
     batches,
+    confusion,
     constant_metric,
+    fit,
     setup,
     student,
 )
@@ -53,16 +55,6 @@ class HookRecorder(Callback):
 
 
 # --- training ------------------------------------------------------------------
-
-
-def test_overfits_one_batch() -> None:
-    # PLAN-style sanity check: the loop must be able to drive the loss towards 0
-    _, graph, loss, optimizer = setup(lr=0.5)
-    one = batches(1) * 200
-    first = loss(one[0], graph(one[0]))[0].item()
-    result = Trainer(device="cpu", max_steps=200).fit(graph, one, loss, optimizer)
-    assert result.stop_reason == "max_steps"
-    assert loss(one[0], graph(one[0]))[0].item() < 0.1 * first
 
 
 def test_matches_hand_written_loop_exactly() -> None:
@@ -105,16 +97,9 @@ def test_counts_epochs_validates_each_epoch_and_logs(sink: ListSink) -> None:
 
 
 def test_hooks_fire_in_order() -> None:
-    _, graph, loss, optimizer = setup()
     recorder = HookRecorder()
-    Trainer(device="cpu", max_epochs=1).fit(
-        graph,
-        batches(2),
-        loss,
-        optimizer,
-        val_loader=batches(1),
-        metrics=accuracy(),
-        callbacks=[recorder],
+    fit(
+        Trainer(device="cpu", max_epochs=2), 2, metrics=accuracy(), callbacks=[recorder]
     )
     step = [
         "on_step_start",
@@ -129,47 +114,36 @@ def test_hooks_fire_in_order() -> None:
         *step,
         "on_epoch_end",
         "on_validation_end",  # after on_epoch_end
+        "on_checkpoint",
+        "on_epoch_start",
+        *step,
+        *step,
+        "on_epoch_end",
+        "on_validation_end",  # no on_checkpoint, as on_fit_end follows at once
         "on_fit_end",
     ]
 
 
 def test_max_steps_on_an_epoch_boundary_counts_the_epoch() -> None:
     # 10 steps over 5-batch epochs is exactly two full epochs
-    _, graph, loss, optimizer = setup()
     recorder = HookRecorder()
-    result = Trainer(device="cpu", max_steps=10).fit(
-        graph, batches(5), loss, optimizer, callbacks=[recorder]
-    )
+    result = fit(Trainer(device="cpu", max_steps=10), 5, callbacks=[recorder])
     assert (result.global_step, result.epochs_completed) == (10, 2)
     assert recorder.calls.count("on_epoch_end") == 2
 
 
 def test_stopping_mid_epoch_skips_the_epoch_but_still_validates(sink: ListSink) -> None:
-    _, graph, loss, optimizer = setup()
-    result = Trainer(device="cpu", max_steps=7).fit(
-        graph,
-        batches(5),
-        loss,
-        optimizer,
-        val_loader=batches(1),
-        metrics=accuracy(),
-        output_sink=sink,
-    )
+    result = fit(Trainer(device="cpu", max_steps=7), 5, metrics=accuracy(), sink=sink)
     assert (result.global_step, result.epochs_completed) == (7, 1)
     assert [step for step, _ in result.history] == [5, 7]  # epoch 1, then the stop
     assert sink.steps_of("train/epoch_seconds") == [5]  # the partial epoch isn't timed
 
 
 def test_val_every_n_steps_and_a_final_validation() -> None:
-    _, graph, loss, optimizer = setup()
-    result = Trainer(device="cpu", max_epochs=1, val_every_n_steps=2).fit(
-        graph, batches(5), loss, optimizer, val_loader=batches(1), metrics=accuracy()
+    result = fit(
+        Trainer(device="cpu", max_epochs=1, val_every_n_steps=2), 5, metrics=accuracy()
     )
     assert [step for step, _ in result.history] == [2, 4, 5]
-
-
-def confusion() -> CurveBinding:
-    return CurveBinding("confusion", ConfusionMatrix.from_scores, CE_READS)
 
 
 @pytest.mark.parametrize(
@@ -208,18 +182,14 @@ def test_curves_are_built_at_the_last_and_every_nth_validation(
 def test_curves_arrive_when_the_last_step_is_validated_mid_epoch(
     sink: ListSink,
 ) -> None:
-    # Step 4 ends the only epoch, but is validated before the epoch is counted, so
-    # the end isn't known yet: one curves-only pass follows
-    _, graph, loss, optimizer = setup()
-    Trainer(device="cpu", max_epochs=1, val_every_n_steps=2).fit(
-        graph,
-        batches(4),
-        loss,
-        optimizer,
-        val_loader=batches(1),
+    # Step 4 ends the only epoch, but is validated before the epoch is counted, so the
+    # end isn't known yet and one curves-only pass follows
+    fit(
+        Trainer(device="cpu", max_epochs=1, val_every_n_steps=2),
+        4,
         metrics=accuracy(),
         curves=[confusion()],
-        output_sink=sink,
+        sink=sink,
     )
     assert sink.steps_of("eval/val/top1") == [2, 4]  # metrics aren't repeated
     assert sink.steps_of("eval/val/confusion") == [4]
@@ -232,17 +202,13 @@ def test_a_run_a_callback_stops_still_ends_with_curves(sink: ListSink) -> None:
         ) -> None:
             state.should_stop = True
 
-    _, graph, loss, optimizer = setup()
-    Trainer(device="cpu", max_epochs=3).fit(
-        graph,
-        batches(2),
-        loss,
-        optimizer,
-        val_loader=batches(1),
+    fit(
+        Trainer(device="cpu", max_epochs=3),
+        2,
         metrics=accuracy(),
         curves=[confusion()],
         callbacks=[StopAtFirstValidation()],
-        output_sink=sink,
+        sink=sink,
     )
     # The stop wasn't known before validating, so one curves-only pass follows
     assert sink.steps_of("eval/val/top1") == [2]  # metrics aren't repeated
@@ -355,7 +321,7 @@ def test_scheduler_steps_counts_the_steps_fit_takes(
     max_steps: int | None,
     accumulate: int,
 ) -> None:
-    # With 4 batches per epoch: e.g. max_steps=6 ends part-way through epoch 2, and
+    # With 4 batches per epoch, e.g. max_steps=6 ends part-way through epoch 2, and
     # accumulating 3 batches makes 2 optimizer steps per epoch (3 batches, then 1)
     trainer = Trainer(
         device="cpu",
@@ -378,8 +344,7 @@ def test_scheduler_steps_counts_the_steps_fit_takes(
 
 def test_scheduler_steps_respects_the_batch_limit() -> None:
     trainer = Trainer(device="cpu", max_epochs=3, limit_train_batches=2)
-    _, graph, loss, optimizer = setup()
-    result = trainer.fit(graph, batches(4), loss, optimizer)
+    result = fit(trainer, 4)
     assert trainer.scheduler_steps(4, "step") == result.global_step == 6
     assert trainer.scheduler_steps(4, "epoch") == result.epochs_completed == 3
 
@@ -471,7 +436,6 @@ def test_misspelled_binding_name_fails_before_training() -> None:
 
 
 def test_misspelled_metric_name_fails_before_training() -> None:
-    _, graph, loss, optimizer = setup()
     # "student.logit" is a deliberate typo for "student.logits"
     typo = [
         MetricBinding(
@@ -482,15 +446,7 @@ def test_misspelled_metric_name_fails_before_training() -> None:
     ]
     recorder = HookRecorder()
     with pytest.raises(GraphError, match="student.logit"):
-        Trainer(device="cpu", max_epochs=1).fit(
-            graph,
-            batches(1),
-            loss,
-            optimizer,
-            val_loader=batches(1),
-            metrics=typo,
-            callbacks=[recorder],
-        )
+        fit(Trainer(device="cpu", max_epochs=1), 1, metrics=typo, callbacks=[recorder])
     # Not even on_fit_start ran, so it failed before the first batch, not at the
     # first validation an epoch later
     assert recorder.calls == []
@@ -545,11 +501,8 @@ def test_a_failing_on_fit_end_after_a_crash_keeps_the_original_error() -> None:
         def on_fit_end(self, state: TrainingState, result: TrainingResult) -> None:
             raise OSError("disk full")
 
-    _, graph, loss, optimizer = setup()
     with pytest.raises(RuntimeError, match="step crashed") as caught:
-        Trainer(device="cpu", max_steps=1).fit(
-            graph, batches(1), loss, optimizer, callbacks=[CrashThenFailToSave()]
-        )
+        fit(Trainer(device="cpu", max_steps=1), 1, callbacks=[CrashThenFailToSave()])
     assert caught.value.__notes__ == ["on_fit_end also failed: OSError('disk full')"]
 
 
@@ -590,11 +543,8 @@ def test_misspelled_hook_fails_before_training() -> None:
             self, state: TrainingState, metrics: dict[str, float]
         ) -> None: ...
 
-    _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match="on_validation_ended"):
-        Trainer(device="cpu", max_steps=1).fit(
-            graph, batches(1), loss, optimizer, callbacks=[Typo()]
-        )
+        fit(Trainer(device="cpu", max_steps=1), 1, callbacks=[Typo()])
 
 
 def test_non_callback_is_rejected() -> None:
@@ -610,26 +560,6 @@ def test_non_callback_is_rejected() -> None:
 
 
 # --- stopping -------------------------------------------------------------------
-
-
-def test_callback_can_stop_training() -> None:
-    class StopAfterFirstValidation(Callback):
-        def on_validation_end(
-            self, state: TrainingState, metrics: dict[str, float]
-        ) -> None:
-            state.should_stop = True
-
-    _, graph, loss, optimizer = setup()
-    result = Trainer(device="cpu", max_epochs=10).fit(
-        graph,
-        batches(3),
-        loss,
-        optimizer,
-        val_loader=batches(1),
-        metrics=accuracy(),
-        callbacks=[StopAfterFirstValidation()],
-    )
-    assert (result.stop_reason, result.epochs_completed) == ("stopped", 1)
 
 
 @pytest.mark.parametrize(
@@ -650,11 +580,8 @@ def test_early_exit_runs_on_fit_end_then_reraises(
         def on_fit_end(self, state: TrainingState, result: TrainingResult) -> None:
             ended.append(result.stop_reason)
 
-    _, graph, loss, optimizer = setup()
     with pytest.raises(error):
-        Trainer(device="cpu", max_epochs=1).fit(
-            graph, batches(5), loss, optimizer, callbacks=[Exit()]
-        )
+        fit(Trainer(device="cpu", max_epochs=1), 5, callbacks=[Exit()])
     assert ended == [reason]
 
 

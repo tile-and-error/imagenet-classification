@@ -13,6 +13,15 @@ def validate(**sections: YamlValue) -> ExperimentConfig:
     return ExperimentConfig.model_validate(yaml.safe_load(EXPERIMENT_YAML) | sections)
 
 
+def benchmark(**options: YamlValue) -> dict[str, YamlValue]:
+    return {"recipe": [{"fit": {}}, {"benchmark": {"weights": "fit.last"} | options}]}
+
+
+def evaluate(**options: YamlValue) -> dict[str, YamlValue]:
+    step: YamlValue = {"weights": "fit.last", "split": "val"} | options
+    return {"recipe": [{"fit": {}}, {"evaluate": step}]}
+
+
 def test_example_is_valid() -> None:
     config = validate()
 
@@ -58,6 +67,16 @@ def test_example_is_valid() -> None:
             {"search": {"grid": {"optimizer.lr": [0.1]}}},
             "Extra inputs",
         ),  # in Python now
+        (benchmark(weights="fit.best"), "fit.best needs val_split on fit"),
+        (evaluate(metrics=["top1", "top5"]), "evaluate: unknown metrics .'top5'"),
+        (evaluate(metrics=[]), "metrics\n.*at least 1 item"),
+        (benchmark(batch_sizes=[4, 0]), "batch_sizes.1\n.*greater than 0"),
+        (benchmark(batch_sizes=[8, 1]), "ascending"),
+        (benchmark(batch_sizes=[8, 8]), "ascending"),
+        (benchmark(batch_sizes=8), "batch_sizes\n.*valid list"),
+        (benchmark(weight_bits={"fc.weight": 0}), "fc.weight`\n.*greater than 0"),
+        (benchmark(weight_bits={"fc.weight": 1.5}), "fc.weight`\n.*valid integer"),
+        (benchmark(weight_bits=4), "weight_bits\n.*valid dictionary"),
     ],
 )
 def test_spec_violations_are_rejected(

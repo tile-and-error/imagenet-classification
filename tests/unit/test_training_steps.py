@@ -7,7 +7,7 @@ from lwfm.training import Callback, StepOutput, Trainer
 from lwfm.training.state import TrainingState
 from lwfm.training.steps import backward, forward_and_loss
 
-from conftest import K, batches, setup
+from conftest import K, batches, fit, setup
 
 
 class RecordsDtype(nn.Module):
@@ -37,13 +37,10 @@ class CountSteps(Callback):
 
 def test_accumulation_steps_every_k_batches_and_at_epoch_end() -> None:
     # 5 batches with k = 2: groups of 2, 2 and a final partial group of 1
-    node, graph, loss, _ = setup()
     counter = CountSteps()
-    result = Trainer(device="cpu", max_epochs=2, accumulate_grad_batches=2).fit(
-        graph,
-        batches(5),
-        loss,
-        torch.optim.SGD(node.parameters(), lr=0.1),
+    result = fit(
+        Trainer(device="cpu", max_epochs=2, accumulate_grad_batches=2),
+        5,
         callbacks=[counter],
     )
     assert result.global_step == counter.optimizer_steps == 6
@@ -59,13 +56,10 @@ def test_max_steps_counts_optimizer_steps_not_batches() -> None:
         def on_step_start(self, state: TrainingState, batch: Batch) -> None:
             self.batches += 1
 
-    node, graph, loss, _ = setup()
     counter = CountBatches()
-    result = Trainer(device="cpu", max_steps=3, accumulate_grad_batches=2).fit(
-        graph,
-        batches(10),
-        loss,
-        torch.optim.SGD(node.parameters(), lr=0.1),
+    result = fit(
+        Trainer(device="cpu", max_steps=3, accumulate_grad_batches=2),
+        10,
         callbacks=[counter],
     )
     assert result.global_step == counter.optimizer_steps == 3
@@ -150,10 +144,7 @@ def manual_step(state: TrainingState, batch: Batch) -> StepOutput:
 
 
 def test_custom_step_works_in_plain_fp32() -> None:
-    node, graph, loss, _ = setup()
-    result = Trainer(device="cpu", max_steps=3, step_fn=manual_step).fit(
-        graph, batches(3), loss, torch.optim.SGD(node.parameters(), lr=0.1)
-    )
+    result = fit(Trainer(device="cpu", max_steps=3, step_fn=manual_step), 3)
     assert result.global_step == 3
 
 
@@ -166,19 +157,17 @@ def test_a_step_that_stops_using_the_helpers_is_refused() -> None:
             return StepOutput(total.detach(), terms)
         return manual_step(state, batch)
 
-    node, graph, loss, _ = setup()
     trainer = Trainer(
         device="cpu", max_steps=3, step_fn=helpers_once, accumulate_grad_batches=2
     )
     with pytest.raises(RuntimeError, match="steps.backward"):
-        trainer.fit(graph, batches(6), loss, torch.optim.SGD(node.parameters(), lr=0.1))
+        fit(trainer, 6)
 
 
 @pytest.mark.parametrize(
     "settings", [{"precision": "fp16"}, {"accumulate_grad_batches": 2}]
 )
 def test_custom_step_without_helpers_is_refused_when_they_matter(settings) -> None:  # noqa: ANN001
-    node, graph, loss, _ = setup()
     trainer = Trainer(device="cpu", max_steps=3, step_fn=manual_step, **settings)
     with pytest.raises(RuntimeError, match="steps.backward"):
-        trainer.fit(graph, batches(4), loss, torch.optim.SGD(node.parameters(), lr=0.1))
+        fit(trainer, 4)

@@ -5,41 +5,23 @@ from typing import Self
 from lwfm.orchestration.recipe import Recipe
 from lwfm.orchestration.runcontext import RunContext
 from lwfm.orchestration.stages import StageResult
-from lwfm.results.events import RunEvent, RunStatus
 
 
 class Trial:
-    """One config and seed, run through the recipe in its own output folder, which
-    holds `experiment.json` (its config and completed stages) so it can be resumed:
-    see `ExperimentBuilder.resume`."""
+    """One config and seed, run through the recipe in its own output folder. The
+    folder's `experiment.json` holds its config and completed stages, so that
+    `ExperimentBuilder.resume` can carry it on."""
 
     def __init__(self, context: RunContext, recipe: Recipe) -> None:
         self.context = context
         self.recipe = recipe
 
     def run(self) -> list[StageResult]:
-        """The results of the stages it ran, not those restored from a resumed run."""
-        status: RunStatus = "failed"
-        self.context.save_record()  # before any stage, so even an early crash resumes
-        try:
-            results = self.recipe.execute(self.context)
-            status = "completed"
-            return results
-
-        except KeyboardInterrupt:
-            status = "interrupted"
-            raise
-
-        finally:
-            self.context.output_router.write(
-                RunEvent(
-                    kind="status",
-                    name="experiment/status",
-                    value=status,
-                    stage=None,
-                    step=None,
-                )
-            )
+        """The results of the stages it ran, not those restored from a resumed run.
+        Records how it ended (see `OutputRouter`), then closes the sinks."""
+        with self.context.output_router:
+            self.context.save_record()  # before any stage, so an early crash resumes
+            return self.recipe.execute(self.context)
 
     def __enter__(self) -> Self:
         return self
@@ -50,11 +32,11 @@ class Trial:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        self.context.output_router.close()
+        self.context.output_router.close()  # for a trial that was never run
 
 
 class Experiment:
-    """Single pass: each trial is built only when iteration reaches it."""
+    """Single pass, building each trial only when iteration reaches it."""
 
     def __init__(self, trials: Iterator[Trial]) -> None:
         self._trials = trials

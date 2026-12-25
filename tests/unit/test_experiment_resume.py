@@ -1,13 +1,13 @@
-"""`ExperimentBuilder.resume(trial_dir)`: a trial that stopped part-way, carried on in
-a new folder, must end as if it had never stopped. Each trial here is a whole tiny
-experiment (fit, then evaluate) writing its folder under tmp_path. A killed job is
-simulated by data that fails part-way."""
+"""`ExperimentBuilder.resume(trial_dir)`. A trial that stopped part-way, carried on in a
+new folder, must end as if it had never stopped. Each trial here is a whole tiny
+experiment (fit, then evaluate) writing its folder under tmp_path. Data that fails
+part-way simulates a killed job."""
 
-from collections.abc import Mapping
+import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Literal
 
 import pytest
 import torch
@@ -15,57 +15,26 @@ import yaml
 from torch import nn
 from torchmetrics.classification import MulticlassAccuracy
 
-from experiments.datamodule.fakeclassification import (
-    FakeClassificationDataModule,
-    FakeClassificationDataset,
-)
 from lwfm.core.config import ExperimentConfig
-from lwfm.core.types import Batch
-from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
 from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.runcontext import RunRecord
 from lwfm.orchestration.stages import StageResult
+from lwfm.training.trainer import JsonValue
 
-from conftest import EXPERIMENT_YAML, K, assert_same_weights
+from conftest import (
+    EXPERIMENT_YAML,
+    Crash,
+    K,
+    TinyTrials,
+    assert_same_weights,
+    run_trial,
+)
 
-EPOCHS, SAMPLES, BATCH_SIZE, IMAGE_SIZE = 3, 16, 4, (2, 2)  # 4 batches per epoch
-
-type Crash = Literal["fit", "evaluate"] | None
+EPOCHS = 3
 
 
 # --- a tiny experiment ----------------------------------------------------------
-
-
-class KilledAfter(FakeClassificationDataset):
-    """The training samples, but raises once `reads` were read: a killed job."""
-
-    def __init__(self, reads: int):
-        super().__init__(0, SAMPLES, K, IMAGE_SIZE)
-        self.reads_left = reads
-
-    def __getitem__(self, index: int) -> Batch:
-        if self.reads_left == 0:
-            raise RuntimeError("job killed")
-        self.reads_left -= 1
-        return super().__getitem__(index)
-
-
-class TinyData(FakeClassificationDataModule):
-    """16 random 2x2 images per split, in batches of 4. With `crash`, fails like a
-    killed job: "fit" after 6 training batches (mid epoch 2), "evaluate" as soon as
-    that stage starts."""
-
-    def __init__(self, crash: Crash):
-        super().__init__(0, K, SAMPLES, SAMPLES, IMAGE_SIZE, BATCH_SIZE)
-        self.crash = crash
-
-    def setup(self, stage: str) -> None:
-        if self.crash == "evaluate" and stage == "val":  # only evaluate sets up "val"
-            raise RuntimeError("job killed")
-        super().setup(stage)
-        if self.crash == "fit" and stage == "fit":
-            self.train_dataset = KilledAfter(reads=6 * BATCH_SIZE)
 
 
 def config() -> ExperimentConfig:
@@ -80,8 +49,6 @@ def config() -> ExperimentConfig:
 
 
 def student(init_seed: int, *, hidden: int) -> nn.Module:
-    # Reseeded here, so a resumed trial starts from other weights and random
-    # numbers: only what the trial's folder holds can make it end the same
     torch.manual_seed(init_seed)
     return nn.Sequential(
         nn.Flatten(),
@@ -92,9 +59,16 @@ def student(init_seed: int, *, hidden: int) -> nn.Module:
     )
 
 
-LOSSES = {"ce": nn.CrossEntropyLoss}
-METRICS = {"top1": partial(MulticlassAccuracy, K, average="micro")}
-SGD = partial(torch.optim.SGD, momentum=0.9)
+def models(init_seed: int) -> dict[str, Callable[..., nn.Module]]:
+    return {"student": partial(student, init_seed)}
+
+
+TRIALS = TinyTrials(
+    models,
+    losses={"ce": nn.CrossEntropyLoss},
+    metrics={"top1": partial(MulticlassAccuracy, K, average="micro")},
+    optimizer=partial(torch.optim.SGD, momentum=0.9),
+)
 
 
 @dataclass
@@ -115,45 +89,19 @@ class Run:
         return [result.measurements for result in self.results]
 
 
-def run(trial: Trial, crash: Crash) -> Run:
-    with trial:
-        if crash is None:
-            return Run(trial, trial.run())
-        with pytest.raises(RuntimeError, match="job killed"):
-            trial.run()
-    return Run(trial, [])
+def start(
+    root: Path,
+    crash: Crash = None,
+    rows: HyperParameters | None = None,
+    device: str = "cpu",
+) -> Run:
+    trial = TRIALS.start(root, config(), rows, crash=crash, device=device)
+    return Run(trial, run_trial(trial, crash))
 
 
-def start(root: Path, crash: Crash = None, rows: HyperParameters | None = None) -> Run:
-    experiment = ExperimentBuilder.build(
-        config(),
-        rows,
-        data_module=TinyData(crash),
-        model_factories={"student": partial(student, 0)},
-        loss_factories=LOSSES,
-        metric_factories=METRICS,
-        optimizer_factory=SGD,
-        sinks=["local"],
-        output_root=root,
-    )
-    return run(next(experiment), crash)
-
-
-def resumed(trial_dir: Path, root: Path, crash: Crash = None) -> Trial:
-    return ExperimentBuilder.resume(
-        trial_dir,
-        data_module=TinyData(crash),
-        model_factories={"student": partial(student, 1)},
-        loss_factories=LOSSES,
-        metric_factories=METRICS,
-        optimizer_factory=SGD,
-        sinks=["local"],
-        output_root=root,
-    )
-
-
-def resume(run_: Run, root: Path, crash: Crash = None) -> Run:
-    return run(resumed(run_.output_dir, root, crash), crash)
+def resume(killed: Run, root: Path, crash: Crash = None) -> Run:
+    trial = TRIALS.resume(killed.output_dir, root, crash=crash)
+    return Run(trial, run_trial(trial, crash))
 
 
 @pytest.fixture
@@ -233,6 +181,20 @@ def test_a_completed_fit_is_not_run_again(
     assert (carried_on.output_dir / "checkpoints/fit/student/last.pt").exists()
 
 
+def test_a_trial_resumes_after_its_fit_on_an_accelerator(tmp_path: Path) -> None:
+    accelerator = torch.accelerator.current_accelerator(check_available=True)
+    if accelerator is None:
+        pytest.skip("needs an accelerator")
+    device = accelerator.type
+    killed = start(tmp_path / "killed", crash="evaluate", device=device)
+
+    trial = TRIALS.resume(killed.output_dir, tmp_path / "resumed", device=device)
+    [evaluated] = run_trial(trial)  # used to fail, with weights on the CPU
+    assert evaluated.measurements.keys() == {"val/top1"}
+    parameters = trial.context.execution_graph.parameters()
+    assert {parameter.device.type for parameter in parameters} == {device}
+
+
 def test_a_resumed_trial_can_itself_be_resumed(
     unbroken: Run, killed_in_fit: Run, tmp_path: Path
 ) -> None:
@@ -250,9 +212,20 @@ def test_a_trial_resumes_with_the_row_it_ran(tmp_path: Path) -> None:
         tmp_path / "sweep", crash="fit", rows=HyperParameters({"optimizer.lr": [0.05]})
     )
 
-    with resumed(killed.output_dir, tmp_path / "resumed") as trial:
+    with TRIALS.resume(killed.output_dir, tmp_path / "resumed") as trial:
         assert trial.context.config.optimizer.params["lr"] == 0.05
         assert trial.context.seed == 0
+
+
+def test_manifest_fields_are_recorded_for_a_resumed_trial(
+    killed_in_fit: Run, tmp_path: Path
+) -> None:
+    fields: dict[str, JsonValue] = {"dataset": "tiny"}
+    trial_dir = killed_in_fit.output_dir
+
+    with TRIALS.resume(trial_dir, tmp_path / "resumed", manifest=fields) as trial:
+        path = trial.context.output_dir / "manifest.json"
+        assert json.loads(path.read_text())["dataset"] == "tiny"
 
 
 # --- refused --------------------------------------------------------------------
@@ -260,4 +233,4 @@ def test_a_trial_resumes_with_the_row_it_ran(tmp_path: Path) -> None:
 
 def test_resuming_a_finished_trial_is_refused(unbroken: Run, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="nothing to resume"):
-        resumed(unbroken.output_dir, tmp_path / "resumed")
+        TRIALS.resume(unbroken.output_dir, tmp_path / "resumed")

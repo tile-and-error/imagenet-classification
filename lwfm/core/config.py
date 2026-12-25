@@ -1,5 +1,5 @@
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -10,6 +10,7 @@ class StrictConfig(BaseModel):
 
 
 StrictInt = Annotated[int, Field(strict=True)]
+PositiveInt = Annotated[int, Field(strict=True, gt=0)]
 type EntryName = Annotated[str, Field(pattern=r"^[^.]+$")]
 type ParamValue = bool | int | float | str | list[ParamValue]
 type Params = dict[str, ParamValue]
@@ -77,7 +78,7 @@ class CallbackConfig(StrictConfig):
 
 
 class ObjectiveConfig(StrictConfig):
-    metric: Annotated[str, Field(pattern=r"^val/[^/]+$")]
+    metric: Annotated[str, Field(pattern=r"^val/[^/]+$")]  # always prefixed with "val/"
     goal: Literal["max", "min"]
 
 
@@ -100,16 +101,26 @@ class EvaluateConfig(StrictConfig):
     name: str = "evaluate"
     weights: str
     split: str
-    metrics: list[str] | None = None
+    metrics: Annotated[list[str], Field(min_length=1)] | None = None  # None means all
 
 
 class BenchmarkConfig(StrictConfig):
     name: str = "benchmark"
     weights: str
     node: str | None = None
+    # Passed to inference_cost; None leaves its defaults
+    batch_sizes: list[PositiveInt] | None = None
+    weight_bits: dict[str, PositiveInt] | None = None
+
+    @model_validator(mode="after")
+    def _ascending(self) -> Self:
+        sizes = self.batch_sizes
+        if sizes is not None and sizes != sorted(set(sizes)):
+            raise ValueError(f"batch_sizes must be ascending, not {sizes}")
+        return self
 
 
-# A recipe stage is a single-key mapping whose key is its type: `- fit: {...}`
+# A recipe stage is a single-key mapping whose key is its type, as in `- fit: {...}`
 class FitStep(StrictConfig):
     fit: FitConfig
 
@@ -123,6 +134,18 @@ class BenchmarkStep(StrictConfig):
 
 
 type RecipeStep = FitStep | EvaluateStep | BenchmarkStep
+
+
+def named_weights(recipe: Iterable[RecipeStep]) -> set[str]:
+    """Every `<fit>.<output>` its stages ask for."""
+    weights: set[str] = set()
+    for step in recipe:
+        match step:
+            case EvaluateStep(evaluate=stage) | BenchmarkStep(benchmark=stage):
+                weights.add(stage.weights)
+            case FitStep():
+                pass
+    return weights
 
 
 def default_recipe() -> list[RecipeStep]:
@@ -151,6 +174,11 @@ class ExperimentConfig(StrictConfig):
     def deployed_nodes(self) -> list[str]:
         return [name for name, model in self.models.items() if model.deploy]
 
+    @property
+    def trained_nodes(self) -> list[str]:
+        """Those whose weights a fit changes, deployed or not (e.g. a probe)."""
+        return [name for name, model in self.models.items() if not model.frozen]
+
     @model_validator(mode="after")
     def _entries(self) -> Self:
         names = [*self.models, *self.losses, *self.metrics, *self.callbacks]
@@ -173,21 +201,31 @@ class ExperimentConfig(StrictConfig):
         metric = self.objective.metric.removeprefix("val/")
         if metric not in self.metrics:
             raise ValueError(f"objective names an unknown metric {metric}")
+        for step in self.recipe:
+            if isinstance(step, EvaluateStep) and step.evaluate.metrics is not None:
+                unknown = sorted(set(step.evaluate.metrics) - set(self.metrics))
+                if len(unknown) > 0:
+                    raise ValueError(f"{step.evaluate.name}: unknown metrics {unknown}")
         return self
 
     @model_validator(mode="after")
     def _weights(self) -> Self:
-        fits: set[str] = set()
+        fits: dict[str, FitConfig] = {}
         for step in self.recipe:
             match step:
                 case FitStep(fit=fit):
-                    fits.add(fit.name)
+                    fits[fit.name] = fit
                 case EvaluateStep(evaluate=stage) | BenchmarkStep(benchmark=stage):
                     stage_name, _, output = stage.weights.partition(".")
                     if stage_name not in fits or output not in FIT_OUTPUTS:
                         raise ValueError(
                             f"{stage.name}: weights must be <earlier fit>.best or "
                             f".last, not {stage.weights}"
+                        )
+                    if output == "best" and fits[stage_name].val_split is None:
+                        raise ValueError(
+                            f"{stage.name}: {stage.weights} needs val_split on "
+                            f"{stage_name}, to compute {self.objective.metric}"
                         )
         return self
 

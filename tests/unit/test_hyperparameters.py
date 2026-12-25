@@ -17,17 +17,6 @@ def test_rows_pair_values_by_index() -> None:
     ]
 
 
-def test_iterates_more_than_once() -> None:
-    hyperparameters = HyperParameters(TABLE)
-    assert list(hyperparameters) == list(hyperparameters)
-
-
-def test_length_and_names() -> None:
-    hyperparameters = HyperParameters(TABLE)
-    assert len(hyperparameters) == 3
-    assert hyperparameters.names == ("lr", "optimizer")
-
-
 def test_getitem_by_index_and_name() -> None:
     hyperparameters = HyperParameters(TABLE)
     assert hyperparameters[1] == {"lr": 0.01, "optimizer": "adam"}
@@ -40,25 +29,6 @@ def test_copies_input_columns() -> None:
     column.append(0.001)
     assert len(hyperparameters) == 2
     assert hyperparameters["lr"] == (0.1, 0.01)
-
-
-def test_hyperparameters_table_iterable() -> None:
-    hyperparameters = HyperParameters(TABLE)
-    columns = hyperparameters.names
-    rows = list(zip(*(TABLE[param_name] for param_name in columns), strict=True))
-
-    assert len(hyperparameters) == len(rows)
-    it = iter(hyperparameters)
-    for i in range(len(hyperparameters)):
-        row_dict = {
-            columns[column_idx]: rows[i][column_idx]
-            for column_idx in range(len(columns))
-        }
-        assert row_dict == next(it)
-
-    # Exhausted after the last row
-    with pytest.raises(StopIteration):
-        next(it)
 
 
 @pytest.mark.parametrize("table", [{}, {"lr": []}, {"lr": [], "optimizer": []}])

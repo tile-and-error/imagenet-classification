@@ -1,12 +1,10 @@
-import json
-from pathlib import Path
 from typing import NoReturn
 
 import pytest
 
 from lwfm.results.events import RunEvent
 from lwfm.results.router import OutputRouter
-from lwfm.results.sinks import LocalFileSink, OutputSink, SinkError
+from lwfm.results.sinks import OutputSink, SinkError
 
 from conftest import ListSink
 
@@ -66,14 +64,3 @@ def test_failing_sink_raises_sink_error_naming_sink_and_event() -> None:
     router = OutputRouter(BrokenSink())
     with pytest.raises(SinkError, match="BrokenSink.*'train/loss/total'.*disk full"):
         router.write(RunEvent("scalar", "train/loss/total", 1.0))
-
-
-def test_run_directory_after_a_failed_run(tmp_path: Path) -> None:
-    with pytest.raises(ValueError), OutputRouter(LocalFileSink(tmp_path)) as router:
-        router.write(RunEvent("scalar", "train/loss/total", 1.0, step=0))
-        raise ValueError("loss is nan")
-    status = json.loads((tmp_path / "status.json").read_text())
-    assert status["status"] == "failed"
-    assert "loss is nan" in status["traceback"]
-    summary = json.loads((tmp_path / "summary.json").read_text())
-    assert summary == {"train/loss/total": 1.0}

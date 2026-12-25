@@ -47,24 +47,23 @@ class Trainer:
     The constructor holds the loop settings, and keeps no state between fits, so one
     trainer can run many experiments. `fit` takes the objects for one run.
 
-    `max_steps` and `val_every_n_steps` count optimizer steps; with
+    `max_steps` and `val_every_n_steps` count optimizer steps. With
     `accumulate_grad_batches=k`, one step is k batches. Without `val_every_n_steps`,
-    validation runs after every epoch. Either way, a run that stops part-way through
-    an epoch validates once more, so it always ends with a validation result.
-    Curves passed to `fit` are built at the last validation only, or also at every
+    validation runs after every epoch. Either way, a run that stops part-way through an
+    epoch validates once more, so it always ends with a validation result. Curves passed
+    to `fit` are built at the last validation only, or also at every
     `curves_every_n_validations`-th one. `limit_train_batches` and `limit_val_batches`
     cap how many batches an epoch or a validation uses, e.g. for a quick check.
 
     With an output sink, `fit` first writes a `trainer/settings` message holding the
-    loop settings, the torch seed and the optimizer, scheduler and callbacks, so
-    every run records what it needs to be reproduced and compared.
+    loop settings, the torch seed and the optimizer, scheduler and callbacks, so every
+    run records what it needs to be reproduced and compared.
 
-    `fit(..., resume_from=path)` carries on from a `last.pt` saved by
-    `ModelCheckpoint`, exactly where it stopped, even part-way through an epoch or
-    after a crash: the same weights, optimizer, scheduler, counters, callback state
-    and random generators. Limits stay totals, so a run of `max_steps=1000` saved at
-    step 400 trains 600 more. Resume with the same settings, data and callbacks.
-    """
+    `fit(..., resume_from=path)` carries on from a `last.pt` saved by `ModelCheckpoint`,
+    exactly where it was saved, even part-way through an epoch or after a crash. It
+    restores the weights, optimizer, scheduler, counters, callback state and random
+    generators. Limits stay totals, so a run of `max_steps=1000` saved at step 400
+    trains 600 more. Resume with the same settings, data and callbacks."""
 
     def __init__(
         self,
@@ -197,8 +196,11 @@ class Trainer:
         try:
             while self._stop_reason(state) is None:
                 epoch_completed = self._run_epoch(state, train_loader, validate)
-                if epoch_completed and validate is not None and self.validate_per_epoch:
-                    validate()
+                if epoch_completed:
+                    if validate is None:
+                        self._emit_checkpoint(state)
+                    elif self.validate_per_epoch:
+                        validate()
             # End on a validation result, unless the last step was just validated
             last_step_validated = bool(history) and history[-1][0] == state.global_step
             if validate is not None and not last_step_validated:
@@ -211,8 +213,8 @@ class Trainer:
                 # A callback ended the run at a validation that had no curves
                 self._evaluate(state, val_loader, [], curves)
         except (KeyboardInterrupt, Exception) as error:
-            # Ctrl-C or a crash: callbacks still get on_fit_end (so "last" is saved),
-            # then the original error propagates, for OutputRouter to record. A
+            # After Ctrl-C or a crash, callbacks still get on_fit_end (so "last" is
+            # saved), then the original error propagates, for OutputRouter to record. A
             # callback failing here is attached as a note, never hiding the error.
             stop_reason = (
                 "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
@@ -276,7 +278,7 @@ class Trainer:
                 if state.scheduler is not None and state.scheduler_interval == "step":
                     state.scheduler.step()
                 state.global_step += 1
-                # The point a resume starts from: just after this optimizer step
+                # The point a resume starts from, just after this optimizer step
                 state.batches_in_epoch = batch_count
                 state.rng = get_rng_state(self.device)
             state.emit("on_step_end", step_output)
@@ -330,6 +332,12 @@ class Trainer:
         state.last_val_metrics = val_metrics
         history.append((state.global_step, val_metrics))
         state.emit("on_validation_end", val_metrics)
+        self._emit_checkpoint(state)
+
+    def _emit_checkpoint(self, state: TrainingState) -> None:
+        # About to stop. on_fit_end saves the same state, so don't write it twice
+        if self._stop_reason(state) is None:
+            state.emit("on_checkpoint")
 
     def _evaluate(
         self,
@@ -339,14 +347,14 @@ class Trainer:
         curves: Sequence[CurveBinding],
     ) -> EvaluationResult:
         # The Evaluator logs eval/val/<metric> and <curve>, and restores the graph's
-        # train mode. Its own generator states, so validating (whose loader draws a
-        # seed as it starts) never changes the training that follows: a resumed run
+        # train mode. It has its own generator states, so validating (whose loader draws
+        # a seed as it starts) never changes the training that follows, as a resumed run
         # skips the validation its checkpoint was saved after
         fork_devices = [self.device] if self.device.type == "cuda" else []
         with torch.random.fork_rng(fork_devices):
             return Evaluator().evaluate(
                 state.graph,
-                islice(val_loader, self.limit_val_batches),  # None: all
+                islice(val_loader, self.limit_val_batches),  # None means all
                 metrics,
                 curve_bindings=curves,
                 device=self.device,
@@ -410,8 +418,8 @@ class Trainer:
             "limit_train_batches": self.limit_train_batches,
             "limit_val_batches": self.limit_val_batches,
             "step_fn": qualified_name(self.step_fn),
-            # The seed torch's default generator started from: the one given to
-            # seed_everything, or the random one torch picked if nothing seeded it
+            # The seed torch's default generator started from, either the one given to
+            # seed_everything or the random one torch picked if nothing seeded it
             "torch_seed": torch.initial_seed(),
             "optimizer": {
                 "type": type(optimizer).__name__,
@@ -426,8 +434,8 @@ class Trainer:
     def scheduler_steps(
         self, batches_per_epoch: int, interval: SchedulerInterval
     ) -> int:
-        """How many times `fit` steps a scheduler with this interval, unless a
-        callback stops it early: the length to build it with, e.g. `T_max`."""
+        """How many times `fit` steps a scheduler with this interval, unless a callback
+        stops it early. Use it as the length to build it with, e.g. `T_max`."""
         if self.limit_train_batches is not None:
             batches_per_epoch = min(batches_per_epoch, self.limit_train_batches)
         # An epoch always ends on an optimizer step, even part-way through k batches
@@ -456,8 +464,8 @@ class Trainer:
 
 def seed_everything(seed: int) -> None:
     """Seeds Python's, NumPy's and torch's generators (torch's covers every CUDA
-    device). Call it before building the model: weight initialisation draws from them.
-    """
+    device). Call it before building the model, as weight initialisation draws from
+    them."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -471,7 +479,7 @@ def qualified_name(function: StepFn) -> str:
 
 
 def to_json_value(value: object) -> JsonValue:
-    """Convert a plain Python value to a value permitted by standard JSON."""
+    """Converts a plain Python value to one permitted by standard JSON."""
     if value is None or isinstance(value, bool | int | str):
         return value
     if isinstance(value, float):
@@ -491,7 +499,7 @@ def to_json_value(value: object) -> JsonValue:
 
 
 def json_safe_values(settings: Mapping[str, object]) -> JsonObject:
-    """Keep entries convertible to standard JSON, omitting unsupported values."""
+    """Keeps entries convertible to standard JSON, omitting unsupported values."""
     kept: JsonObject = {}
     for key, value in settings.items():
         try:
@@ -504,10 +512,10 @@ def json_safe_values(settings: Mapping[str, object]) -> JsonObject:
 def mark_last_batch(
     batches: Iterable[Batch], limit: int | None = None
 ) -> Iterator[tuple[Batch, bool]]:
-    """Yields (batch, is_last_batch) for the first `limit` batches (None: all).
+    """Yields (batch, is_last_batch) for the first `limit` batches, or all if None.
     Looking one batch ahead is how the loop knows an epoch is ending, which works for
     loaders without len()."""
-    # islice starts the loader, which draws its seed: only here, at the first next()
+    # islice starts the loader, which draws its seed only here, at the first next()
     batch_iterator = islice(batches, limit)
     try:
         current_batch = next(batch_iterator)
@@ -577,7 +585,7 @@ def check_scheduler(
         if scheduler_interval is not None:
             raise ValueError("scheduler_interval given without a scheduler")
         return
-    # No default: per step and per epoch differ by a factor of the epoch length
+    # No default, as per step and per epoch differ by a factor of the epoch length
     if scheduler_interval not in ("step", "epoch"):
         raise ValueError("pass scheduler_interval='step' or 'epoch' with a scheduler")
     if scheduler.optimizer is not optimizer:

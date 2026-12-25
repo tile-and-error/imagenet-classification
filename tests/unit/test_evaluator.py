@@ -15,7 +15,7 @@ from lwfm.evaluation.evaluator import Evaluator
 from lwfm.evaluation.metrics import CurveBinding, MetricBinding
 from lwfm.results.curves import ConfusionMatrix
 
-from conftest import CE_READS, ListSink
+from conftest import CE_READS, ListSink, confusion
 
 CPU = torch.device("cpu")
 
@@ -96,12 +96,6 @@ def test_runs_in_eval_and_inference_mode_and_changes_no_weights() -> None:
         torch.testing.assert_close(v, before[k], rtol=0, atol=0)
 
 
-def test_eval_mode_is_kept_if_graph_was_in_eval() -> None:
-    graph = logits_graph().eval()
-    Evaluator().evaluate(graph, LOADER, [top_k(1)], device=CPU)
-    assert not graph.training
-
-
 @pytest.mark.parametrize("was_training", [True, False], ids=["train", "eval"])
 def test_mode_is_restored_when_a_metric_fails(was_training: bool) -> None:
     # .train(False) is equivalent to .eval()
@@ -155,10 +149,6 @@ def test_bad_inputs_fail_clearly(
 ) -> None:
     with pytest.raises(error, match=match):
         Evaluator().evaluate(logits_graph(), loader, metrics, device=CPU)
-
-
-def confusion() -> CurveBinding:
-    return CurveBinding("confusion", ConfusionMatrix.from_scores, CE_READS)
 
 
 def test_a_curve_is_built_from_the_whole_split_and_emitted(sink: ListSink) -> None:
