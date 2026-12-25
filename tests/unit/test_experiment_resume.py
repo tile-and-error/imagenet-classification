@@ -4,7 +4,7 @@ experiment (fit, then evaluate) writing its folder under tmp_path. Data that fai
 part-way simulates a killed job."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -16,14 +16,20 @@ from torch import nn
 from torchmetrics.classification import MulticlassAccuracy
 
 from lwfm.core.config import ExperimentConfig
-from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
 from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.runcontext import RunRecord
 from lwfm.orchestration.stages import StageResult
 from lwfm.training.trainer import JsonValue
 
-from conftest import EXPERIMENT_YAML, Crash, K, TinyData, assert_same_weights
+from conftest import (
+    EXPERIMENT_YAML,
+    Crash,
+    K,
+    TinyTrials,
+    assert_same_weights,
+    run_trial,
+)
 
 EPOCHS = 3
 
@@ -43,8 +49,6 @@ def config() -> ExperimentConfig:
 
 
 def student(init_seed: int, *, hidden: int) -> nn.Module:
-    # Reseeded here, so a resumed trial starts from other weights and random numbers,
-    # and only what the trial's folder holds can make it end the same
     torch.manual_seed(init_seed)
     return nn.Sequential(
         nn.Flatten(),
@@ -55,9 +59,16 @@ def student(init_seed: int, *, hidden: int) -> nn.Module:
     )
 
 
-LOSSES = {"ce": nn.CrossEntropyLoss}
-METRICS = {"top1": partial(MulticlassAccuracy, K, average="micro")}
-SGD = partial(torch.optim.SGD, momentum=0.9)
+def models(init_seed: int) -> dict[str, Callable[..., nn.Module]]:
+    return {"student": partial(student, init_seed)}
+
+
+TRIALS = TinyTrials(
+    models,
+    losses={"ce": nn.CrossEntropyLoss},
+    metrics={"top1": partial(MulticlassAccuracy, K, average="micro")},
+    optimizer=partial(torch.optim.SGD, momentum=0.9),
+)
 
 
 @dataclass
@@ -78,59 +89,19 @@ class Run:
         return [result.measurements for result in self.results]
 
 
-def run(trial: Trial, crash: Crash) -> Run:
-    with trial:
-        if crash is None:
-            return Run(trial, trial.run())
-        with pytest.raises(RuntimeError, match="job killed"):
-            trial.run()
-    return Run(trial, [])
-
-
 def start(
     root: Path,
     crash: Crash = None,
     rows: HyperParameters | None = None,
     device: str = "cpu",
 ) -> Run:
-    experiment = ExperimentBuilder.build(
-        config(),
-        rows,
-        data_module=TinyData(crash),
-        model_factories={"student": partial(student, 0)},
-        loss_factories=LOSSES,
-        metric_factories=METRICS,
-        optimizer_factory=SGD,
-        device=device,
-        sinks=["local"],
-        output_root=root,
-    )
-    return run(next(experiment), crash)
+    trial = TRIALS.start(root, config(), rows, crash=crash, device=device)
+    return Run(trial, run_trial(trial, crash))
 
 
-def resumed(
-    trial_dir: Path,
-    root: Path,
-    crash: Crash = None,
-    device: str = "cpu",
-    manifest: Mapping[str, JsonValue] | None = None,
-) -> Trial:
-    return ExperimentBuilder.resume(
-        trial_dir,
-        data_module=TinyData(crash),
-        model_factories={"student": partial(student, 1)},
-        loss_factories=LOSSES,
-        metric_factories=METRICS,
-        optimizer_factory=SGD,
-        device=device,
-        sinks=["local"],
-        output_root=root,
-        manifest=manifest,
-    )
-
-
-def resume(run_: Run, root: Path, crash: Crash = None) -> Run:
-    return run(resumed(run_.output_dir, root, crash), crash)
+def resume(killed: Run, root: Path, crash: Crash = None) -> Run:
+    trial = TRIALS.resume(killed.output_dir, root, crash=crash)
+    return Run(trial, run_trial(trial, crash))
 
 
 @pytest.fixture
@@ -217,8 +188,8 @@ def test_a_trial_resumes_after_its_fit_on_an_accelerator(tmp_path: Path) -> None
     device = accelerator.type
     killed = start(tmp_path / "killed", crash="evaluate", device=device)
 
-    trial = resumed(killed.output_dir, tmp_path / "resumed", device=device)
-    [evaluated] = run(trial, None).results  # used to fail, with weights on the CPU
+    trial = TRIALS.resume(killed.output_dir, tmp_path / "resumed", device=device)
+    [evaluated] = run_trial(trial)  # used to fail, with weights on the CPU
     assert evaluated.measurements.keys() == {"val/top1"}
     parameters = trial.context.execution_graph.parameters()
     assert {parameter.device.type for parameter in parameters} == {device}
@@ -241,7 +212,7 @@ def test_a_trial_resumes_with_the_row_it_ran(tmp_path: Path) -> None:
         tmp_path / "sweep", crash="fit", rows=HyperParameters({"optimizer.lr": [0.05]})
     )
 
-    with resumed(killed.output_dir, tmp_path / "resumed") as trial:
+    with TRIALS.resume(killed.output_dir, tmp_path / "resumed") as trial:
         assert trial.context.config.optimizer.params["lr"] == 0.05
         assert trial.context.seed == 0
 
@@ -252,7 +223,7 @@ def test_manifest_fields_are_recorded_for_a_resumed_trial(
     fields: dict[str, JsonValue] = {"dataset": "tiny"}
     trial_dir = killed_in_fit.output_dir
 
-    with resumed(trial_dir, tmp_path / "resumed", manifest=fields) as trial:
+    with TRIALS.resume(trial_dir, tmp_path / "resumed", manifest=fields) as trial:
         path = trial.context.output_dir / "manifest.json"
         assert json.loads(path.read_text())["dataset"] == "tiny"
 
@@ -262,4 +233,4 @@ def test_manifest_fields_are_recorded_for_a_resumed_trial(
 
 def test_resuming_a_finished_trial_is_refused(unbroken: Run, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="nothing to resume"):
-        resumed(unbroken.output_dir, tmp_path / "resumed")
+        TRIALS.resume(unbroken.output_dir, tmp_path / "resumed")

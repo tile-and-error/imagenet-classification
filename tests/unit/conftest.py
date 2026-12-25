@@ -3,26 +3,34 @@
 pytest finds the fixtures here by itself. Import the rest by name, as in `from conftest
 import CE_READS, ListSink, setup`."""
 
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import pytest
 import torch
 from torch import nn
-from torchmetrics import MeanMetric
+from torchmetrics import MeanMetric, Metric
 from torchmetrics.classification import MulticlassAccuracy
 
 from experiments.datamodule.fakeclassification import (
     FakeClassificationDataModule,
     FakeClassificationDataset,
 )
+from lwfm.core.config import ExperimentConfig
 from lwfm.core.graph import ExecutionGraph, ModelNode
 from lwfm.core.types import Batch
 from lwfm.evaluation.metrics import MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
+from lwfm.orchestration.builder import ExperimentBuilder
+from lwfm.orchestration.experiment import Trial
+from lwfm.orchestration.hyperparameters import HyperParameters
+from lwfm.orchestration.stages import StageResult
 from lwfm.results.events import RunEvent
 from lwfm.results.sinks import OutputSink
 from lwfm.training import TrainingState
+from lwfm.training.trainer import JsonValue
 
 K = 3  # classes in the training tests
 CE_READS = ["student.logits", "targets.class"]
@@ -92,6 +100,75 @@ class TinyData(FakeClassificationDataModule):
         super().setup(stage)
         if self.crash == "fit" and stage == "fit":
             self.train_dataset = KilledAfter(reads=6 * BATCH_SIZE)
+
+
+@dataclass(frozen=True)
+class TinyTrials:
+    """Starts and resumes trials on `TinyData`. `models` gives the model factories for
+    an init seed. A resumed trial gets another seed than a new one, so only what the
+    first trial's folder holds can make the two end the same."""
+
+    models: Callable[[int], Mapping[str, Callable[..., nn.Module]]]
+    losses: Mapping[str, Callable[..., nn.Module]]
+    metrics: Mapping[str, Callable[..., Metric]]
+    optimizer: Callable[..., torch.optim.Optimizer] = torch.optim.SGD
+
+    def start(
+        self,
+        root: Path,
+        experiment: ExperimentConfig,
+        rows: HyperParameters | None = None,
+        *,
+        crash: Crash = None,
+        device: str = "cpu",
+    ) -> Trial:
+        """The first trial of `experiment`, not yet run."""
+        return next(
+            ExperimentBuilder.build(
+                experiment,
+                rows,
+                data_module=TinyData(crash),
+                model_factories=self.models(0),
+                loss_factories=self.losses,
+                metric_factories=self.metrics,
+                optimizer_factory=self.optimizer,
+                device=device,
+                sinks=["local"],
+                output_root=root,
+            )
+        )
+
+    def resume(
+        self,
+        trial_dir: Path,
+        root: Path,
+        *,
+        crash: Crash = None,
+        device: str = "cpu",
+        manifest: Mapping[str, JsonValue] | None = None,
+    ) -> Trial:
+        return ExperimentBuilder.resume(
+            trial_dir,
+            data_module=TinyData(crash),
+            model_factories=self.models(1),
+            loss_factories=self.losses,
+            metric_factories=self.metrics,
+            optimizer_factory=self.optimizer,
+            device=device,
+            sinks=["local"],
+            output_root=root,
+            manifest=manifest,
+        )
+
+
+def run_trial(trial: Trial, crash: Crash = None) -> list[StageResult]:
+    """The results of the stages it ran, or none if `crash` killed it."""
+    with trial:
+        if crash is None:
+            return trial.run()
+        with pytest.raises(RuntimeError, match="job killed"):
+            trial.run()
+    return []
 
 
 class ListSink(OutputSink):

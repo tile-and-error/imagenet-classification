@@ -13,10 +13,9 @@ import pytest
 import torch
 import yaml
 from torch import nn
-from torchmetrics import MeanMetric, Metric
+from torchmetrics import MeanMetric
 
 from lwfm.core.config import ExperimentConfig
-from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
 from lwfm.orchestration.stages import loaded_weights
 
@@ -25,9 +24,10 @@ from conftest import (
     EXPERIMENT_YAML,
     Crash,
     K,
-    TinyData,
+    TinyTrials,
     YamlValue,
     assert_same_weights,
+    run_trial,
 )
 
 type Scores = Mapping[str, float]
@@ -59,19 +59,12 @@ def config(
     return ExperimentConfig.model_validate(raw | {"recipe": list(recipe)})
 
 
+SCORE_BEST = config(FIT, evaluate("fit.best"))
+
+
 def student(init_seed: int, *, hidden: int) -> nn.Module:
-    torch.manual_seed(init_seed)  # so a resumed trial starts from other weights
+    torch.manual_seed(init_seed)
     return nn.Sequential(nn.Flatten(), nn.Linear(12, hidden), nn.Linear(hidden, K))
-
-
-LOSSES: dict[str, Callable[..., nn.Module]] = {
-    "ce": nn.CrossEntropyLoss,
-    "probe_ce": nn.CrossEntropyLoss,
-}
-METRICS: dict[str, Callable[..., Metric]] = {
-    "student_mean": MeanMetric,
-    "probe_mean": MeanMetric,
-}
 
 
 def models(init_seed: int) -> dict[str, Callable[..., nn.Module]]:
@@ -81,49 +74,23 @@ def models(init_seed: int) -> dict[str, Callable[..., nn.Module]]:
     }
 
 
-def start(
-    root: Path, experiment: ExperimentConfig, crash: Crash = None, device: str = "cpu"
-) -> Trial:
-    return next(
-        ExperimentBuilder.build(
-            experiment,
-            data_module=TinyData(crash),
-            model_factories=models(init_seed=0),
-            loss_factories=LOSSES,
-            metric_factories=METRICS,
-            optimizer_factory=torch.optim.SGD,
-            device=device,
-            sinks=["local"],
-            output_root=root,
-        )
-    )
+TRIALS = TinyTrials(
+    models,
+    losses={"ce": nn.CrossEntropyLoss, "probe_ce": nn.CrossEntropyLoss},
+    metrics={"student_mean": MeanMetric, "probe_mean": MeanMetric},
+)
 
 
 def killed(root: Path, experiment: ExperimentConfig, crash: Crash) -> Path:
     """The folder of a trial killed in its first fit or as it starts to evaluate."""
-    trial = start(root, experiment, crash)
-    with trial, pytest.raises(RuntimeError, match="job killed"):
-        trial.run()
+    trial = TRIALS.start(root, experiment, crash=crash)
+    run_trial(trial, crash)
     return trial.context.output_dir
-
-
-def resume(trial_dir: Path, root: Path, crash: Crash = None) -> Trial:
-    return ExperimentBuilder.resume(
-        trial_dir,
-        data_module=TinyData(crash),
-        model_factories=models(init_seed=1),
-        loss_factories=LOSSES,
-        metric_factories=METRICS,
-        optimizer_factory=torch.optim.SGD,
-        sinks=["local"],
-        output_root=root,
-    )
 
 
 def final_scores(trial: Trial) -> Scores:
     """Of the recipe's last stage."""
-    with trial:
-        measurements = trial.run()[-1].measurements
+    measurements = run_trial(trial)[-1].measurements
     return {name: float(value) for name, value in measurements.items()}
 
 
@@ -138,17 +105,26 @@ def validations(trial: Trial) -> list[Scores]:
     return [by_step[step] for step in sorted(by_step)]
 
 
+def saved_weights(trial: Trial) -> tuple[torch.Tensor, torch.Tensor]:
+    """The student's first layer in best.pt and in last_weights.pt."""
+    folder = trial.context.output_dir / "checkpoints/fit/student"
+    best = torch.load(folder / "best.pt", weights_only=True)["1.weight"]
+    last = torch.load(folder / "last_weights.pt", weights_only=True)["1.weight"]
+    assert not torch.equal(best, last)  # else a test could not tell them apart
+    return best, last
+
+
 @pytest.fixture
 def best_scores(tmp_path: Path) -> Scores:
     """Those a trial that was never killed gets from fit.best."""
-    return final_scores(start(tmp_path / "unbroken", config(FIT, evaluate("fit.best"))))
+    return final_scores(TRIALS.start(tmp_path / "unbroken", SCORE_BEST))
 
 
 def test_each_name_scores_its_own_weights(tmp_path: Path) -> None:
-    trial = start(tmp_path / "best", config(FIT, evaluate("fit.best")))
+    trial = TRIALS.start(tmp_path / "best", SCORE_BEST)
     best_scores = final_scores(trial)
     last_scores = final_scores(
-        start(tmp_path / "last", config(FIT, evaluate("fit.last")))
+        TRIALS.start(tmp_path / "last", config(FIT, evaluate("fit.last")))
     )
 
     history = validations(trial)
@@ -162,7 +138,7 @@ def test_each_name_scores_its_own_weights(tmp_path: Path) -> None:
 
 def test_best_is_the_lowest_score_when_the_goal_is_min(tmp_path: Path) -> None:
     experiment = config(FIT, evaluate("fit.best"), metric="probe_mean", goal="min")
-    trial = start(tmp_path, experiment)
+    trial = TRIALS.start(tmp_path, experiment)
     best_scores = final_scores(trial)
 
     history = validations(trial)
@@ -173,9 +149,8 @@ def test_best_is_the_lowest_score_when_the_goal_is_min(tmp_path: Path) -> None:
 def test_best_from_before_a_mid_fit_kill_is_still_scored(
     tmp_path: Path, best_scores: Scores
 ) -> None:
-    experiment = config(FIT, evaluate("fit.best"))
-    trial_dir = killed(tmp_path / "killed", experiment, crash="fit")
-    trial = resume(trial_dir, tmp_path / "resumed")
+    trial_dir = killed(tmp_path / "killed", SCORE_BEST, crash="fit")
+    trial = TRIALS.resume(trial_dir, tmp_path / "resumed")
 
     assert final_scores(trial) == best_scores
     assert best_scores not in validations(trial)  # the resumed part never matched it
@@ -189,8 +164,7 @@ def messages(trial: Trial) -> list[str]:
 
 
 def test_a_resume_without_the_earlier_best_weights_says_so(tmp_path: Path) -> None:
-    experiment = config(FIT, evaluate("fit.best"))
-    trial_dir = killed(tmp_path / "killed", experiment, crash="fit")
+    trial_dir = killed(tmp_path / "killed", SCORE_BEST, crash="fit")
     fit_dir = trial_dir / "checkpoints/fit"
     # As before lwfm saved best.pt, with no weights, and no best value in last.pt
     for best in fit_dir.glob("*/best.pt"):
@@ -199,7 +173,7 @@ def test_a_resume_without_the_earlier_best_weights_says_so(tmp_path: Path) -> No
     last["callbacks"] = [(name, {"best_value": None}) for name, _ in last["callbacks"]]
     torch.save(last, fit_dir / "student/last.pt")
 
-    trial = resume(trial_dir, tmp_path / "resumed")
+    trial = TRIALS.resume(trial_dir, tmp_path / "resumed")
     best_scores = final_scores(trial)
 
     [message] = messages(trial)
@@ -213,7 +187,7 @@ def test_a_resume_that_loses_nothing_says_nothing(tmp_path: Path, weights: str) 
     trial_dir = killed(tmp_path / "killed", config(FIT, evaluate(weights)), crash="fit")
     if weights == "fit.last":  # best.pt is missing, but no stage names it
         (trial_dir / "checkpoints/fit/student/best.pt").unlink()
-    trial = resume(trial_dir, tmp_path / "resumed")
+    trial = TRIALS.resume(trial_dir, tmp_path / "resumed")
     final_scores(trial)
 
     assert messages(trial) == []
@@ -222,22 +196,19 @@ def test_a_resume_that_loses_nothing_says_nothing(tmp_path: Path, weights: str) 
 def test_best_is_scored_after_resuming_in_evaluate(
     tmp_path: Path, best_scores: Scores
 ) -> None:
-    experiment = config(FIT, evaluate("fit.best"))
-    trial_dir = killed(tmp_path / "killed", experiment, crash="evaluate")
+    trial_dir = killed(tmp_path / "killed", SCORE_BEST, crash="evaluate")
 
-    assert final_scores(resume(trial_dir, tmp_path / "resumed")) == best_scores
+    assert final_scores(TRIALS.resume(trial_dir, tmp_path / "resumed")) == best_scores
 
 
 def test_best_is_scored_after_resuming_twice(
     tmp_path: Path, best_scores: Scores
 ) -> None:
-    experiment = config(FIT, evaluate("fit.best"))
-    trial_dir = killed(tmp_path / "killed", experiment, crash="fit")
-    trial = resume(trial_dir, tmp_path / "first", crash="evaluate")
-    with trial, pytest.raises(RuntimeError, match="job killed"):
-        trial.run()
+    trial_dir = killed(tmp_path / "killed", SCORE_BEST, crash="fit")
+    trial = TRIALS.resume(trial_dir, tmp_path / "first", crash="evaluate")
+    run_trial(trial, crash="evaluate")
 
-    again = resume(trial.context.output_dir, tmp_path / "second")
+    again = TRIALS.resume(trial.context.output_dir, tmp_path / "second")
     assert final_scores(again) == best_scores
 
 
@@ -248,8 +219,8 @@ def test_a_later_fit_does_not_change_an_earlier_ones_weights(
     alone = config(FIT, evaluate(weights))
     followed = config(FIT, FINETUNE, evaluate(weights))
 
-    scores = final_scores(start(tmp_path / "alone", alone))
-    assert final_scores(start(tmp_path / "followed", followed)) == scores
+    scores = final_scores(TRIALS.start(tmp_path / "alone", alone))
+    assert final_scores(TRIALS.start(tmp_path / "followed", followed)) == scores
 
 
 def test_a_later_fit_starts_from_the_last_weights_whatever_was_scored(
@@ -257,9 +228,10 @@ def test_a_later_fit_starts_from_the_last_weights_whatever_was_scored(
 ) -> None:
     graphs = []
     for weights in ("fit.best", "fit.last"):
-        trial = start(tmp_path / weights, config(FIT, evaluate(weights), FINETUNE))
-        with trial:
-            trial.run()
+        trial = TRIALS.start(
+            tmp_path / weights, config(FIT, evaluate(weights), FINETUNE)
+        )
+        run_trial(trial)
         graphs.append(trial.context.execution_graph)
 
     assert_same_weights(*graphs)
@@ -274,16 +246,15 @@ def test_a_later_fit_is_the_same_without_the_stage_before_it(
         "with": (FIT, stage, FINETUNE),
         "without": (FIT, FINETUNE),
     }.items():
-        trial = start(tmp_path / name, config(*recipe))
-        with trial:
-            trial.run()
+        trial = TRIALS.start(tmp_path / name, config(*recipe))
+        run_trial(trial)
         graphs.append(trial.context.execution_graph)
 
     assert_same_weights(*graphs)
 
 
 def test_the_named_weights_are_benchmarked(tmp_path: Path) -> None:
-    trial = start(tmp_path, config(FIT, BENCHMARK))
+    trial = TRIALS.start(tmp_path, config(FIT, BENCHMARK))
     model = trial.context.execution_graph.deployable_model("student")
     benchmarked: list[torch.Tensor] = []
 
@@ -296,16 +267,13 @@ def test_the_named_weights_are_benchmarked(tmp_path: Path) -> None:
     model.register_forward_hook(record)
     final_scores(trial)
 
-    folder = trial.context.output_dir / "checkpoints/fit/student"
-    best = torch.load(folder / "best.pt", weights_only=True)["1.weight"]
-    last = torch.load(folder / "last_weights.pt", weights_only=True)["1.weight"]
-    assert not torch.equal(best, last)
+    best, _ = saved_weights(trial)
     assert len(benchmarked) > 0
     assert all(torch.equal(weight, best) for weight in benchmarked)
 
 
 def test_the_graph_gets_its_weights_back_when_a_stage_fails(tmp_path: Path) -> None:
-    trial = start(tmp_path, config(FIT, BENCHMARK))
+    trial = TRIALS.start(tmp_path, config(FIT, BENCHMARK))
     model = trial.context.execution_graph.deployable_model("student")
 
     def fail(module: nn.Module, inputs: tuple[torch.Tensor]) -> None:
@@ -316,18 +284,14 @@ def test_the_graph_gets_its_weights_back_when_a_stage_fails(tmp_path: Path) -> N
     with trial, pytest.raises(RuntimeError, match="out of memory"):
         trial.run()
 
-    folder = trial.context.output_dir / "checkpoints/fit/student"
-    best = torch.load(folder / "best.pt", weights_only=True)["1.weight"]
-    last = torch.load(folder / "last_weights.pt", weights_only=True)["1.weight"]
-    assert not torch.equal(best, last)
+    best, last = saved_weights(trial)
     assert torch.equal(model.get_parameter("1.weight"), last)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_loading_weights_takes_no_gpu_memory(tmp_path: Path) -> None:
-    trial = start(tmp_path, config(FIT, evaluate("fit.best")), device="cuda")
-    with trial:
-        trial.run()
+    trial = TRIALS.start(tmp_path, SCORE_BEST, device="cuda")
+    run_trial(trial)
 
     before = torch.cuda.memory_allocated()
     with loaded_weights(trial.context, "fit.best"):
@@ -336,14 +300,14 @@ def test_loading_weights_takes_no_gpu_memory(tmp_path: Path) -> None:
 
 def test_only_the_listed_metrics_are_computed(tmp_path: Path) -> None:
     step = evaluate("fit.last", metrics=["probe_mean"])
-    assert final_scores(start(tmp_path, config(FIT, step))).keys() == {"val/probe_mean"}
+    scores = final_scores(TRIALS.start(tmp_path, config(FIT, step)))
+    assert scores.keys() == {"val/probe_mean"}
 
 
 def test_a_folder_without_the_best_weights_is_refused(tmp_path: Path) -> None:
-    experiment = config(FIT, evaluate("fit.best"))
-    trial_dir = killed(tmp_path / "killed", experiment, crash="evaluate")
+    trial_dir = killed(tmp_path / "killed", SCORE_BEST, crash="evaluate")
     (trial_dir / "checkpoints/fit/probe/best.pt").unlink()
 
     with pytest.raises(FileNotFoundError, match=r"fit\.best needs .*probe/best\.pt"):
-        resume(trial_dir, tmp_path / "resumed")
+        TRIALS.resume(trial_dir, tmp_path / "resumed")
     assert not (tmp_path / "resumed").exists()
