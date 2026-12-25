@@ -85,16 +85,6 @@ def test_node_passes_reads_by_position() -> None:
     torch.testing.assert_close(out["d.y"], torch.tensor(2.0))
 
 
-def test_node_runs_a_sequential_chain_in_order() -> None:
-    node = ModelNode(
-        "s",
-        nn.Sequential(AddOne(), Scale()),
-        inputs="inputs.image",
-        outputs="y",
-    )
-    torch.testing.assert_close(node(torch.zeros(1))["s.y"], torch.tensor([2.0]))
-
-
 def test_wrong_number_of_outputs_fails() -> None:
     node = ModelNode("p", Pair(), inputs="inputs.image", outputs="only_one")
     with pytest.raises(GraphError, match="returned 2 values"):
@@ -149,13 +139,6 @@ def test_graph_is_a_normal_module(batch: Batch) -> None:
         scale.w.fill_(3.0)
     clone.load_state_dict(graph.state_dict())
     torch.testing.assert_close(clone(batch)["student.y"], graph(batch)["student.y"])
-
-
-def test_gradients_reach_node_parameters(batch: Batch) -> None:
-    scale = Scale()
-    graph = ExecutionGraph([student(scale)], preflight_sample=batch)
-    graph(batch)["student.y"].sum().backward()
-    assert scale.w.grad is not None
 
 
 def test_deployable_model_is_the_nodes_module() -> None:

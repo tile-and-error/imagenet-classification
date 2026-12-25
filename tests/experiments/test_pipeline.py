@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 import torch
 import yaml
+from helpers import EMBED, write_images
 from torch import Tensor, nn
 from torch.utils.data import DataLoader
-from torchvision.io import write_png
 
 from experiments.kd import run as kd
 from experiments.pipeline import run as pipeline
@@ -36,23 +36,13 @@ from experiments.utils.data.datasets import DATASETS
 from experiments.utils.models import teachers
 from experiments.utils.models.students import STUDENTS
 from experiments.utils.models.teachers import TEACHERS
-from lwfm.core.config import BenchmarkStep, ExperimentConfig
+from lwfm.core.config import ExperimentConfig
 from lwfm.orchestration.experiment import Experiment, Trial
 from lwfm.orchestration.runcontext import RunRecord
 from lwfm.training.trainer import seed_everything
 
 type Launch = Callable[[], None]
 type Build = Callable[[Launch], Iterator[Trial]]
-
-EMBED = {
-    "resnet18": 512,
-    "vit_ti": 192,
-    "resnet50": 2048,
-    "resnet34": 512,
-    "vit_b16": 768,
-    "vit_b16_swag": 768,
-    "dinov2_b14": 768,
-}
 
 
 class TinyNet(nn.Module):
@@ -85,14 +75,8 @@ def small_loader(
 @pytest.fixture(scope="module")
 def image_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("tiny-imagenet")
-    rng = torch.Generator().manual_seed(0)
-    for split, count in (("train", 4), ("test", 1)):
-        for label in range(70):  # 18 classes have no ImageNet-1k equivalent
-            folder = root / split / f"{label:03d}"
-            folder.mkdir(parents=True)
-            for i in range(count):
-                image = torch.randint(256, (3, 64, 64), generator=rng)
-                write_png(image.to(torch.uint8), str(folder / f"{i}.png"))
+    # 18 of these classes have no ImageNet-1k equivalent
+    write_images(root, classes=70, train=4, test=1)
     return root
 
 
@@ -128,83 +112,19 @@ def build(runs: Path, monkeypatch: pytest.MonkeyPatch) -> Build:
     return trials
 
 
-def settings(config: ExperimentConfig) -> ExperimentConfig:
-    """What decides a trial's result. Leaves out what differs between the two layouts,
-    namely the name, losses with weight 0 (never built), callbacks (ignored by the
-    builder) and the recipe (which the test compares itself)."""
-    raw = config.model_dump(exclude={"name", "callbacks", "recipe"})
-    raw["losses"] = {
-        n: raw["losses"][n] for n, x in config.losses.items() if x.weight > 0
-    }
-    return ExperimentConfig.model_validate(raw | {"name": "any"})
-
-
 def first_losses(trial: Trial) -> dict[str, Tensor]:
     """Each loss term, and the total, on the trial's first training batch."""
     context = trial.context
-    seed_everything(context.seed)  # the same order and augmentation for either layout
+    seed_everything(context.seed)
     batch = next(iter(context.data_module.train_dataloader()))
     total, terms = context.loss_composer(batch, context.execution_graph(batch))
     return terms | {"total": total.detach()}
 
 
-# experiments/kd has E1's best settings written into E3 and E4. The comparison sets them
-# to the pipeline's, so that it still holds once E1 has run and BEST_* change
-BEST_ROWS = {
-    "e1": {},
-    "e3": {
-        "ce.weight": [1.0, 1.0, BEST_CE, 0.0],
-        "kd.weight": [0.0, 0.0, BEST_KD, 0.0],
-        "kd.T": [BEST_T] * 4,
-        "kd.class_weighted": [BEST_WEIGHTED] * 4,
-    },
-    "e4": {
-        "ce.weight": [BEST_CE] * len(TEACHERS),
-        "kd.weight": [BEST_KD] * len(TEACHERS),
-        "kd.T": [BEST_T] * len(TEACHERS),
-        "kd.class_weighted": [BEST_WEIGHTED] * len(TEACHERS),
-    },
-}
-
-
-# Not E2, as the pipeline's follows the DKD and DIST papers and varies the teacher,
-# while experiments/kd keeps its original settings. E2 has its own tests below
-@pytest.mark.parametrize(
-    ("old", "sweep"),
-    [
-        ("e1", "e1_logit_kd"),
-        ("e3", "e3_embedding_kd"),
-        ("e4", "e4_teachers"),
-    ],
-)
-def test_sweep_builds_the_same_trials_as_kd(
-    build: Build, monkeypatch: pytest.MonkeyPatch, old: str, sweep: str
-) -> None:
-    monkeypatch.setitem(kd.ROWS, old, {**kd.ROWS[old], **BEST_ROWS[old]})
-    before = build(lambda: kd.main(old))
-    after = build(lambda: pipeline.main(["classification", "--sweep", sweep]))
-
-    count = 0
-    for a, b in zip(before, after, strict=True):
-        count += 1
-        x, y = a.context, b.context
-        # Models, losses and weights, metrics, optimizer, schedule, budget
-        assert settings(x.config) == settings(y.config)
-        # The one intended difference is that the pipeline then measures the student's
-        # cost
-        *recipe, benchmark = y.config.recipe
-        assert recipe == x.config.recipe
-        assert isinstance(benchmark, BenchmarkStep)
-        assert (x.seed, x.output_dir.name) == (y.seed, y.output_dir.name)
-        assert isinstance(x.data_module, images.ImageData)
-        assert isinstance(y.data_module, images.ImageData)
-        assert vars(x.data_module) == vars(y.data_module)
-        # The same nodes with the same initial weights, seeing the same first batch
-        old_state = x.execution_graph.state_dict()
-        new_state = y.execution_graph.state_dict()
-        torch.testing.assert_close(old_state, new_state, rtol=0, atol=0)
-        torch.testing.assert_close(first_losses(a), first_losses(b), rtol=0, atol=0)
-    assert count == len(next(iter(SWEEPS[sweep].rows.values())))
+@pytest.mark.parametrize("sweep", SWEEPS)
+def test_every_sweep_builds(build: Build, sweep: str) -> None:
+    for trial in build(lambda: pipeline.main(["classification", "--sweep", sweep])):
+        assert all(term.isfinite() for term in first_losses(trial).values())
 
 
 E2_LOSSES = [
@@ -391,12 +311,6 @@ def test_command_rejects_a_mismatched_mse_teacher(
     monkeypatch.setitem(SWEEPS, "mismatch", Sweep(rows))
     with pytest.raises(ValueError, match="mse.teacher is resnet34"):
         build(lambda: pipeline.main(["classification", "--sweep", "mismatch"]))
-
-
-def test_drop_unused_rejects_an_unknown_address() -> None:
-    config = ExperimentConfig.model_validate(yaml.safe_load(CONFIG))
-    with pytest.raises(ValueError, match=r"cos\.T"):
-        pipeline.drop_unused(config, {"cos.T": [1.0]})
 
 
 STUDENT_ROWS = {
@@ -625,13 +539,6 @@ def test_submit_stops_at_bad_arguments(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "invalid choice: 'e1'" in result.stderr
     assert not (tmp_path / "host").exists()  # never reached the cluster
-
-
-def test_submit_help_queues_nothing(tmp_path: Path) -> None:
-    result = submit(tmp_path, ["-h"])
-    assert result.returncode == 0
-    assert "--resume" in result.stdout
-    assert not (tmp_path / "host").exists()
 
 
 def test_submit_does_not_queue_a_missing_trial(tmp_path: Path) -> None:

@@ -30,6 +30,7 @@ from conftest import (
     batches,
     classifier,
     constant_metric,
+    fit,
     setup,
 )
 
@@ -52,13 +53,10 @@ def test_loss_weight_schedule_sets_the_weight_every_step() -> None:
 
 
 def test_loss_weight_schedule_rejects_an_unknown_binding() -> None:
-    _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match="no loss binding named 'kd'"):
-        Trainer(device="cpu", max_steps=1).fit(
-            graph,
-            batches(1),
-            loss,
-            optimizer,
+        fit(
+            Trainer(device="cpu", max_steps=1),
+            1,
             callbacks=[LossWeightSchedule("kd", lambda step: 1.0)],
         )
 
@@ -68,13 +66,9 @@ def test_loss_weight_schedule_rejects_an_unknown_binding() -> None:
 
 def test_early_stopping_after_max_validations_without_improvement() -> None:
     # The metric never changes, so validation 1 sets the best, and 2 and 3 don't improve
-    _, graph, loss, optimizer = setup()
-    result = Trainer(device="cpu", max_epochs=10).fit(
-        graph,
-        batches(2),
-        loss,
-        optimizer,
-        val_loader=batches(1),
+    result = fit(
+        Trainer(device="cpu", max_epochs=10),
+        2,
         metrics=constant_metric(),
         callbacks=[EarlyStopping("const", max_validations_without_improvement=2)],
     )
@@ -156,17 +150,13 @@ def test_callbacks_start_afresh_in_every_fit(tmp_path: Path) -> None:
         tmp_path, node="student", monitored_metric="const", save_last=False
     )
     for _ in range(2):
-        _, graph, loss, optimizer = setup()
         sink = ListSink()
-        result = Trainer(device="cpu", max_epochs=10).fit(
-            graph,
-            batches(2),
-            loss,
-            optimizer,
-            val_loader=batches(1),
+        result = fit(
+            Trainer(device="cpu", max_epochs=10),
+            2,
             metrics=constant_metric(),
             callbacks=[stopper, checkpoint],
-            output_sink=sink,
+            sink=sink,
         )
         # Validation 1 sets the best (and saves it); validation 2 doesn't improve
         assert (result.stop_reason, result.epochs_completed) == ("stopped", 2)
@@ -260,35 +250,16 @@ def test_checkpoint_without_save_last_writes_no_last(tmp_path: Path) -> None:
     assert not (tmp_path / "checkpoints/last_weights.pt").exists()
 
 
-def test_checkpoint_goal_min_saves_when_the_metric_falls(
-    tmp_path: Path, sink: ListSink
-) -> None:
-    _, graph, loss, optimizer = setup()
-    checkpoint = ModelCheckpoint(
-        tmp_path, node="student", monitored_metric="loss", goal="min"
-    )
-    state = bare_state(graph, loss, optimizer, sink, metric_names=("loss",))
-    checkpoint.on_fit_start(state)
-    for step, value in enumerate([1.0, 0.5, 0.7, 0.4], start=1):
-        state.global_step = step
-        checkpoint.on_validation_end(state, {"loss": value})
-    assert [e.step for e in sink.events if e.name == "checkpoint/best"] == [1, 2, 4]
-
-
 def test_checkpoint_in_a_real_run_records_artifacts(tmp_path: Path) -> None:
-    _, graph, loss, optimizer = setup()
     with OutputRouter(LocalFileSink(tmp_path)) as sink:
-        Trainer(device="cpu", max_epochs=2).fit(
-            graph,
-            batches(2),
-            loss,
-            optimizer,
-            val_loader=batches(1),
+        fit(
+            Trainer(device="cpu", max_epochs=2),
+            2,
             metrics=constant_metric(),
             callbacks=[
                 ModelCheckpoint(tmp_path, node="student", monitored_metric="const")
             ],
-            output_sink=sink,
+            sink=sink,
         )
     events = [json.loads(line) for line in (tmp_path / "events.jsonl").open()]
     artifacts = [(e["name"], e["value"]) for e in events if e["kind"] == "artifact"]

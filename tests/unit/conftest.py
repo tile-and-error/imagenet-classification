@@ -3,7 +3,7 @@
 pytest finds the fixtures here by itself. Import the rest by name, as in `from conftest
 import CE_READS, ListSink, setup`."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -21,15 +21,16 @@ from experiments.datamodule.fakeclassification import (
 from lwfm.core.config import ExperimentConfig
 from lwfm.core.graph import ExecutionGraph, ModelNode
 from lwfm.core.types import Batch
-from lwfm.evaluation.metrics import MetricBinding
+from lwfm.evaluation.metrics import CurveBinding, MetricBinding
 from lwfm.loss.losses import LossBinding, LossComposer
 from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
 from lwfm.orchestration.hyperparameters import HyperParameters
 from lwfm.orchestration.stages import StageResult
+from lwfm.results.curves import ConfusionMatrix
 from lwfm.results.events import RunEvent
 from lwfm.results.sinks import OutputSink
-from lwfm.training import TrainingState
+from lwfm.training import Callback, Trainer, TrainingResult, TrainingState
 from lwfm.training.trainer import JsonValue
 
 K = 3  # classes in the training tests
@@ -242,6 +243,33 @@ def setup(
     return node, ExecutionGraph([node]), loss, torch.optim.SGD(node.parameters(), lr=lr)
 
 
+def fit(
+    trainer: Trainer,
+    batch_count: int,
+    *,
+    metrics: Sequence[MetricBinding] = (),
+    curves: Sequence[CurveBinding] = (),
+    callbacks: Sequence[Callback] = (),
+    sink: OutputSink | None = None,
+    resume_from: Path | None = None,
+) -> TrainingResult:
+    """Fits a new `setup()` on `batch_count` batches. With `metrics`, validates on one.
+    A test that needs the graph, loss or optimizer calls `setup` itself."""
+    _, graph, loss, optimizer = setup()
+    return trainer.fit(
+        graph,
+        batches(batch_count),
+        loss,
+        optimizer,
+        val_loader=batches(1) if len(metrics) > 0 else None,
+        metrics=metrics,
+        curves=curves,
+        callbacks=callbacks,
+        output_sink=sink,
+        resume_from=resume_from,
+    )
+
+
 def bare_state(
     graph: ExecutionGraph,
     loss: LossComposer,
@@ -269,6 +297,10 @@ def accuracy() -> list[MetricBinding]:
 def constant_metric() -> list[MetricBinding]:
     """A validation metric that is always 1.0, so it never improves after the first."""
     return [MetricBinding("const", MeanMetric(), ["targets.one"])]
+
+
+def confusion() -> CurveBinding:
+    return CurveBinding("confusion", ConfusionMatrix.from_scores, CE_READS)
 
 
 def is_png(path: Path) -> bool:

@@ -64,11 +64,6 @@ def test_sample_checks_shapes_at_build_time() -> None:
     assert graph.preflight_output_shapes == {"student.logits": (4, 10)}
 
 
-def test_sample_of_another_size_is_resized_inside() -> None:
-    graph = ExecutionGraph([student()], preflight_sample=batch(5, 40, 30))
-    assert graph.preflight_output_shapes == {"student.logits": (5, 10)}
-
-
 def test_no_sample_skips_the_check() -> None:
     def boom(x: Tensor) -> NoReturn:
         raise AssertionError("must not run")

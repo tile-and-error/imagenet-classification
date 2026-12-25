@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 import torch
+from helpers import write_images
 from torch import Tensor, nn
 from torchmetrics.classification import MulticlassAccuracy
-from torchvision.io import write_png
 
 from experiments.utils.data import splits
 from experiments.utils.data.datasets import DATASETS
@@ -38,14 +38,7 @@ class Recorder(Callback):
 @pytest.fixture
 def split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     root = tmp_path / "images"
-    generator = torch.Generator().manual_seed(0)
-    for part in ("train", "test"):
-        for label in range(CLASSES):
-            folder = root / part / f"{label:03d}"
-            folder.mkdir(parents=True)
-            for i in range(IMAGES_PER_CLASS):
-                pixels = torch.randint(0, 256, (3, 64, 64), generator=generator)
-                write_png(pixels.to(torch.uint8), str(folder / f"{part}_{i}.png"))
+    write_images(root, classes=CLASSES, train=IMAGES_PER_CLASS, test=IMAGES_PER_CLASS)
     spec = replace(DATASETS["tiny-imagenet"], root=root)
     monkeypatch.setitem(DATASETS, "tiny-imagenet", spec)
     monkeypatch.setattr(splits, "REPO", tmp_path)  # where the manifests go

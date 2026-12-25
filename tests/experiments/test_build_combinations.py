@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from test_pipeline import EMBED
+from helpers import EMBED
 from torch import Tensor, nn
 from torch.utils.data import DataLoader
 from torchvision.models import WeightsEnum, resnet34, resnet50, vit_b_16

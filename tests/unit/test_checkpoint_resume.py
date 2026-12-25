@@ -27,6 +27,7 @@ from conftest import (
     assert_same_weights,
     batches,
     constant_metric,
+    fit,
     setup,
 )
 
@@ -76,7 +77,7 @@ class CrashAt(Callback):
             raise RuntimeError("simulated crash")
 
 
-def fit(
+def noisy_fit(
     run_dir: Path,
     max_steps: int,
     seed: int = 0,
@@ -130,10 +131,12 @@ def test_a_resumed_run_ends_as_if_it_never_stopped(
     tmp_path: Path, accumulate: int, stop_at: int
 ) -> None:
     total_steps = EPOCHS * BATCHES_PER_EPOCH // accumulate
-    whole, whole_result = fit(tmp_path / "whole", total_steps, accumulate=accumulate)
-    fit(tmp_path / "split", stop_at, accumulate=accumulate)
+    whole, whole_result = noisy_fit(
+        tmp_path / "whole", total_steps, accumulate=accumulate
+    )
+    noisy_fit(tmp_path / "split", stop_at, accumulate=accumulate)
     # A different seed, so only what last.pt restores can make the runs agree
-    resumed, resumed_result = fit(
+    resumed, resumed_result = noisy_fit(
         tmp_path / "split", total_steps, seed=1, accumulate=accumulate, resume=True
     )
 
@@ -149,10 +152,12 @@ def test_a_run_resumed_after_a_crash_ends_as_if_it_never_crashed(
     tmp_path: Path,
 ) -> None:
     total_steps = EPOCHS * BATCHES_PER_EPOCH
-    whole, _ = fit(tmp_path / "whole", total_steps)
+    whole, _ = noisy_fit(tmp_path / "whole", total_steps)
     with pytest.raises(RuntimeError, match="simulated crash"):
-        fit(tmp_path / "split", total_steps, crash_at=5)  # step 5 is mid epoch 2
-    resumed, _ = fit(tmp_path / "split", total_steps, seed=1, crash_at=5, resume=True)
+        noisy_fit(tmp_path / "split", total_steps, crash_at=5)  # step 5 is mid epoch 2
+    resumed, _ = noisy_fit(
+        tmp_path / "split", total_steps, seed=1, crash_at=5, resume=True
+    )
     assert_same_weights(resumed, whole)
 
 
@@ -165,9 +170,9 @@ def test_a_run_resumed_after_sigkill_ends_as_if_it_was_never_killed(
     tmp_path: Path, validate: bool, kill_at: int, saved_at: int
 ) -> None:
     total_steps = EPOCHS * BATCHES_PER_EPOCH
-    whole, whole_result = fit(tmp_path / "whole", total_steps, validate=validate)
+    whole, whole_result = noisy_fit(tmp_path / "whole", total_steps, validate=validate)
     job = multiprocessing.get_context("spawn").Process(
-        target=fit,
+        target=noisy_fit,
         args=(tmp_path / "split", total_steps),
         kwargs={"crash_at": kill_at, "kill": True, "validate": validate},
     )
@@ -177,7 +182,7 @@ def test_a_run_resumed_after_sigkill_ends_as_if_it_was_never_killed(
     last = torch.load(tmp_path / "split/checkpoints/last.pt", weights_only=True)
     assert last["global_step"] == saved_at
 
-    resumed, result = fit(
+    resumed, result = noisy_fit(
         tmp_path / "split", total_steps, seed=1, resume=True, validate=validate
     )
     assert_same_weights(resumed, whole)
@@ -185,9 +190,9 @@ def test_a_run_resumed_after_sigkill_ends_as_if_it_was_never_killed(
 
 
 def test_a_run_with_limited_epochs_resumes_exactly(tmp_path: Path) -> None:
-    whole, whole_result = fit(tmp_path / "whole", 9, limit=3)
-    fit(tmp_path / "split", 5, limit=3)  # step 5 is mid epoch 2
-    resumed, result = fit(tmp_path / "split", 9, seed=1, resume=True, limit=3)
+    whole, whole_result = noisy_fit(tmp_path / "whole", 9, limit=3)
+    noisy_fit(tmp_path / "split", 5, limit=3)  # step 5 is mid epoch 2
+    resumed, result = noisy_fit(tmp_path / "split", 9, seed=1, resume=True, limit=3)
     assert_same_weights(resumed, whole)
     assert result.epochs_completed == whole_result.epochs_completed == 3
 
@@ -262,13 +267,9 @@ def test_last_holds_the_updated_state_of_callbacks_listed_after_it(
                 path = tmp_path / "checkpoints/last.pt"
                 saved.update(torch.load(path, weights_only=True)["callbacks"])
 
-    _, graph, loss, optimizer = setup()
-    Trainer(device="cpu", max_epochs=2).fit(
-        graph,
-        batches(2),
-        loss,
-        optimizer,
-        val_loader=batches(1),
+    fit(
+        Trainer(device="cpu", max_epochs=2),
+        2,
         metrics=constant_metric(),
         callbacks=[
             ModelCheckpoint(tmp_path, node="student"),
@@ -285,25 +286,19 @@ def test_last_holds_the_updated_state_of_callbacks_listed_after_it(
 
 def save_last(run_dir: Path) -> None:
     """A last.pt after 2 of 4 batches, part-way through the first epoch."""
-    _, graph, loss, optimizer = setup()
-    Trainer(device="cpu", max_steps=2).fit(
-        graph,
-        batches(4),
-        loss,
-        optimizer,
+    fit(
+        Trainer(device="cpu", max_steps=2),
+        4,
         callbacks=[ModelCheckpoint(run_dir, node="student")],
     )
 
 
 def test_resuming_with_other_callbacks_is_refused(tmp_path: Path) -> None:
     save_last(tmp_path)
-    _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match="same callbacks"):
-        Trainer(device="cpu", max_steps=4).fit(
-            graph,
-            batches(4),
-            loss,
-            optimizer,
+        fit(
+            Trainer(device="cpu", max_steps=4),
+            4,
             callbacks=[ModelCheckpoint(tmp_path, node="student"), CrashAt(None)],
             resume_from=tmp_path / "checkpoints/last.pt",
         )
@@ -329,13 +324,10 @@ def test_resuming_with_a_scheduler_it_was_saved_without_is_refused(
 
 def test_resuming_with_a_shorter_loader_is_refused(tmp_path: Path) -> None:
     save_last(tmp_path)  # after batch 2 of the epoch
-    _, graph, loss, optimizer = setup()
     with pytest.raises(ValueError, match="fewer batches"):
-        Trainer(device="cpu", max_steps=4).fit(
-            graph,
-            batches(1),
-            loss,
-            optimizer,
+        fit(
+            Trainer(device="cpu", max_steps=4),
+            1,
             callbacks=[ModelCheckpoint(tmp_path, node="student")],
             resume_from=tmp_path / "checkpoints/last.pt",
         )

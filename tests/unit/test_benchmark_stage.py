@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterable
 from functools import partial
 from pathlib import Path
 
@@ -9,14 +10,12 @@ from torch import nn
 from torch.nn.utils import prune
 from torchmetrics.classification import MulticlassAccuracy
 
-from experiments.datamodule.fakeclassification import FakeClassificationDataModule
 from lwfm.core.config import ExperimentConfig
-from lwfm.orchestration.builder import ExperimentBuilder
 from lwfm.orchestration.experiment import Trial
 from lwfm.orchestration.stages import BenchmarkStage, FitStage
 from lwfm.results.events import RunEvent
 
-from conftest import EXPERIMENT_YAML, K, YamlValue
+from conftest import EXPERIMENT_YAML, K, TinyTrials, YamlValue
 
 COSTS = {"params_m", "size_mb", "gflops", "latency_ms_median", "latency_ms_p95"}
 THROUGHPUT = {"throughput_img_s", "throughput_batch", "throughput_spread"}
@@ -47,6 +46,15 @@ def head() -> nn.Module:
 MODELS = {"student": student, "small": small, "pruned": pruned, "head": head}
 
 
+def trials(names: Iterable[str]) -> TinyTrials:
+    factories = {name: MODELS[name] for name in names}
+    return TinyTrials(
+        lambda init_seed: factories,
+        losses={"ce": nn.CrossEntropyLoss},
+        metrics={"top1": partial(MulticlassAccuracy, K)},
+    )
+
+
 def build(
     root: Path,
     options: dict[str, YamlValue],
@@ -57,18 +65,7 @@ def build(
     raw = yaml.safe_load(EXPERIMENT_YAML)
     raw["models"] |= models
     raw["recipe"] = [{"fit": {}}, {"benchmark": {"weights": "fit.last"} | options}]
-    return next(
-        ExperimentBuilder.build(
-            ExperimentConfig.model_validate(raw),
-            data_module=FakeClassificationDataModule(0, K, 8, 4, (2, 2), 4),
-            model_factories={name: MODELS[name] for name in raw["models"]},
-            loss_factories={"ce": nn.CrossEntropyLoss},
-            metric_factories={"top1": partial(MulticlassAccuracy, K)},
-            optimizer_factory=torch.optim.SGD,
-            sinks=["local"],
-            output_root=root,
-        )
-    )
+    return trials(raw["models"]).start(root, ExperimentConfig.model_validate(raw))
 
 
 def events_of(trial: Trial) -> list[RunEvent]:
@@ -170,16 +167,8 @@ def test_a_trial_stopped_by_a_wrong_name_resumes_once_it_is_corrected(
     record = trial.context.output_dir / "experiment.json"
     record.write_text(record.read_text().replace("wrong.weight", "1.weight"))
 
-    with ExperimentBuilder.resume(
-        trial.context.output_dir,
-        data_module=FakeClassificationDataModule(0, K, 8, 4, (2, 2), 4),
-        model_factories={"student": student},
-        loss_factories={"ce": nn.CrossEntropyLoss},
-        metric_factories={"top1": partial(MulticlassAccuracy, K)},
-        optimizer_factory=torch.optim.SGD,
-        sinks=["local"],
-        output_root=tmp_path / "resumed",
-    ) as resumed:
+    stopped = trial.context.output_dir
+    with trials(["student"]).resume(stopped, tmp_path / "resumed") as resumed:
         [result] = resumed.run()  # the benchmark alone
 
     size_mb = (4 * PARAMS["student"] - 12 * 4 * 3.5) / 1e6

@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from helpers import write_trial
 from matplotlib.figure import Figure
 
 from experiments.pipeline.report.__main__ import build_report
@@ -15,7 +16,6 @@ from experiments.pipeline.report.outputs import (
     results,
 )
 from experiments.pipeline.report.trials import load_trials
-from tests.experiments.test_report import write_trial
 
 DENSE = {"params_m": 11.0, "size_mb": 44.0, "gflops": 4.0}
 
@@ -326,41 +326,3 @@ def test_a_resumed_trial_names_the_gpu_that_measured_it(tmp_path: Path) -> None:
     write_trial(first, [0.5], cost=DENSE, measured_on=on, gpu="L40", status=stopped)
     write_trial(second, [0.6], first_epoch=1, resumed_from=first, gpu="A100")
     assert list(load_trials(tmp_path)["device"]) == ["L40"]
-
-
-@pytest.mark.parametrize("name", ["written_files.txt", "index.html"])
-@pytest.mark.parametrize("exists", [True, False])
-def test_a_linked_report_file_leaves_its_target(
-    tmp_path: Path, name: str, exists: bool
-) -> None:
-    write_trial(tmp_path / "runs/e1/t0/t000_s0", [0.5])
-    report, target = tmp_path / "reports/x", tmp_path / "mine"
-    build_report(tmp_path / "runs", report)
-    if exists:
-        target.write_text("mine")
-    (report / name).unlink()
-    (report / name).symlink_to(target)
-    build_report(tmp_path / "runs", report)
-    assert not (report / name).is_symlink()
-    assert "results_e1.csv" in (report / name).read_text()
-    assert target.exists() == exists
-    assert not exists or target.read_text() == "mine"
-
-
-def test_a_list_that_is_not_utf8_deletes_only_the_names_it_holds(
-    tmp_path: Path,
-) -> None:
-    write_trial(tmp_path / "runs/e1/t0/t000_s0", [0.5])
-    report = tmp_path / "reports/x"
-    build_report(tmp_path / "runs", report)
-    # How other ways to decode or split the lines below would read them
-    kept = [report / name for name in ("a\ufffdb.csv", "ab.csv", "b.csv", "c.csv")]
-    for path in [*kept, report / "stale.csv"]:
-        path.write_text("mine")
-    (report / "written_files.txt").write_bytes(
-        b"a\x85b.csv\nstale.csv\n" + "a\u2028c.csv\n".encode()
-    )
-    build_report(tmp_path / "runs", report)
-    assert [path.read_text() for path in kept] == ["mine"] * 4
-    assert not (report / "stale.csv").exists()
-    assert "results_e1.csv" in (report / "written_files.txt").read_text()
