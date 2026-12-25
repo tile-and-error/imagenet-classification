@@ -7,7 +7,8 @@ the repository root.
 |---|---|
 | `classification.yml` | The task: models, losses, metrics and training settings |
 | `smoke/classification.yml` | A tiny version of it, to check that everything runs |
-| `sweeps.py` | Named sweeps: the settings each trial changes in the YAML |
+| `../kd/sweeps.py` | The KD sweeps (E1-E4 and smoke): the settings each trial changes in the YAML |
+| `sweep.py` | What a sweep is. `run.py` finds every one defined in `experiments/<folder>/sweeps.py` |
 | `run.py` | Runs a task, optionally with a sweep, or resumes a stopped trial |
 | `submit.sh` | Queues `run.py` on the cluster, from your machine |
 | `pipeline.sbatch` | The cluster job that `submit.sh` queues |
@@ -19,7 +20,7 @@ the repository root.
 
 ```bash
 # 1. Queue the sweep on the cluster
-bash experiments/pipeline/submit.sh smoke/classification --sweep smoke
+bash experiments/pipeline/submit.sh smoke/classification --sweep kd/smoke
 
 # 2. When it has finished, copy the runs here, without the large checkpoints
 rsync -avz --exclude 'checkpoints/' kudu:imagenet-classification-runs/ runs/kudu/

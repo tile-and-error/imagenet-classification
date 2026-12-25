@@ -1,7 +1,7 @@
-# Image classification with every technique, model and loss. A sweep (sweeps.py)
+# Image classification with every technique, model and loss. A sweep (experiments/kd/sweeps.py)
 # picks among them by setting `<entry>.<param>` values; experiments/utils holds the
 # factories.
-#     python -m experiments.pipeline.run classification --sweep e1_logit_kd
+#     python -m experiments.pipeline.run classification --sweep kd/e1_logit_kd
 #     python -m experiments.pipeline.run classification   # as written below
 # As written, logit KD from a ResNet-50 to a ResNet-18, with T = 4 and alpha = 0.9.
 #
@@ -111,7 +111,7 @@ scheduler: # make_scheduler(optimizer, *, schedule, total_steps, warmup_steps)
     warmup_steps: 340 # 5 epochs; cosine only
 
 objective:
-  metric: val/bal_acc # a sweep may name another (see sweeps.py)
+  metric: val/bal_acc # a sweep may name another (see experiments/kd/sweeps.py)
   goal: max
 
 training:

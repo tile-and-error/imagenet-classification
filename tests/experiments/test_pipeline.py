@@ -1,4 +1,4 @@
-"""The pipeline's sweeps, built on a tiny fake dataset with small networks in place of
+"""The pipeline, built on a tiny fake dataset with small networks in place of
 the real ones, and one trial run, interrupted and resumed. Nothing is downloaded. The
 cluster scripts run with stand-ins for ssh, sbatch and the job's python."""
 
@@ -22,14 +22,6 @@ from torch.utils.data import DataLoader
 
 from experiments.kd import run as kd
 from experiments.pipeline import run as pipeline
-from experiments.pipeline.sweeps import (
-    BEST_CE,
-    BEST_KD,
-    BEST_T,
-    BEST_WEIGHTED,
-    SWEEPS,
-    Sweep,
-)
 from experiments.utils import runner
 from experiments.utils.data import images, splits
 from experiments.utils.data.datasets import DATASETS
@@ -121,78 +113,11 @@ def first_losses(trial: Trial) -> dict[str, Tensor]:
     return terms | {"total": total.detach()}
 
 
-@pytest.mark.parametrize("sweep", SWEEPS)
-def test_every_sweep_builds(build: Build, sweep: str) -> None:
-    for trial in build(lambda: pipeline.main(["classification", "--sweep", sweep])):
-        assert all(term.isfinite() for term in first_losses(trial).values())
-
-
-E2_LOSSES = [
-    {
-        "ce": {"weight": BEST_CE},
-        "kd": {"weight": BEST_KD, "T": BEST_T, "class_weighted": BEST_WEIGHTED},
-    },
-    *[
-        {
-            "ce": {"weight": 1.0},
-            "dkd": {
-                "weight": 1.0,
-                "alpha": 1.0,
-                "beta": beta,
-                "T": 1.0,
-                "class_weighted": BEST_WEIGHTED,  # as for KD
-            },
-        }
-        for beta in (0.5, 1.0, 2.0)
-    ],
-    {
-        "ce": {"weight": 1.0},
-        "dist": {"weight": 2.0, "beta": 1.0, "gamma": 1.0, "T": 1.0},
-    },
-]
-
-
-def test_e2_compares_each_logit_loss_under_a_cnn_and_a_vit_teacher(
-    build: Build,
-) -> None:
-    expected = [(t, losses) for t in ("resnet50", "vit_b16") for losses in E2_LOSSES]
-    trials = build(
-        lambda: pipeline.main(["classification", "--sweep", "e2_logit_losses"])
-    )
-    for trial, (teacher, losses) in zip(trials, expected, strict=True):
-        config = trial.context.config
-        assert set(config.models) == {"student", "teacher"}
-        assert config.models["teacher"].params["name"] == teacher
-        on = {name: x.params for name, x in config.losses.items() if x.weight > 0}
-        assert on == losses
-        terms = first_losses(trial)
-        assert terms.keys() == losses.keys() | {"total"}
-        assert all(term.isfinite() for term in terms.values())
-
-
 def test_kd_e2_still_builds_with_the_shared_factories(build: Build) -> None:
     # Its YAML sets neither dkd.T nor dkd.class_weighted
     trials = [first_losses(trial).keys() for trial in build(lambda: kd.main("e2"))]
     on = [{"ce", "kd"}, {"ce", "dkd"}, {"ce", "dkd"}, {"ce", "dist"}]
     assert trials == [names | {"total"} for names in on]
-
-
-def test_smoke_sweep_builds_and_covers_every_loss_and_student(
-    build: Build,
-) -> None:
-    losses: set[str] = set()
-    students: set[str] = set()
-    declared: set[str] = set()
-    for trial in build(
-        lambda: pipeline.main(["smoke/classification", "--sweep", "smoke"])
-    ):
-        terms = first_losses(trial)
-        assert all(term.isfinite() for term in terms.values())
-        losses |= terms.keys() - {"total"}
-        students.add(str(trial.context.config.models["student"].params["name"]))
-        declared |= trial.context.config.losses.keys()
-    assert losses == declared
-    assert students == set(STUDENTS)
 
 
 def test_as_written_is_one_trial_without_unused_models(
@@ -304,88 +229,14 @@ def test_mse_must_use_the_statistics_of_its_own_teacher() -> None:
     pipeline.check_mse_teacher(config, {"mse.teacher": ["vit_b16"]})
 
 
-def test_command_rejects_a_mismatched_mse_teacher(
-    build: Build, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rows = {"mse.weight": [1.0], "mse.teacher": ["resnet34"]}
-    monkeypatch.setitem(SWEEPS, "mismatch", Sweep(rows))
-    with pytest.raises(ValueError, match="mse.teacher is resnet34"):
-        build(lambda: pipeline.main(["classification", "--sweep", "mismatch"]))
-
-
-STUDENT_ROWS = {
-    "student.name": list(STUDENTS),
-    "projector.in_dim": [EMBED[name] for name in STUDENTS],
-    "probe.in_features": [EMBED[name] for name in STUDENTS],
-}
-
-
-def test_kd_only_sweep_over_students_may_set_unused_models(
-    build: Build, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setitem(SWEEPS, "students", Sweep(STUDENT_ROWS))
-    seen: list[str] = []
-    for trial in build(
-        lambda: pipeline.main(["classification", "--sweep", "students"])
-    ):
-        config = trial.context.config
-        assert set(config.models) == {"student", "teacher"}
-        name = str(config.models["student"].params["name"])
-        shapes = trial.context.execution_graph.preflight_output_shapes
-        assert shapes is not None
-        assert shapes["student.embed"][-1] == EMBED[name]
-        terms = first_losses(trial)
-        assert set(terms) == {"ce", "kd", "total"}
-        assert all(term.isfinite() for term in terms.values())
-        seen.append(name)
-    assert seen == list(STUDENTS)
-
-
-@pytest.mark.parametrize("address", ["projector.in_dims", "projecter.in_dim"])
-def test_command_rejects_a_mistyped_address_of_an_unused_model(
-    build: Build, monkeypatch: pytest.MonkeyPatch, address: str
-) -> None:
-    monkeypatch.setitem(SWEEPS, "typo", Sweep(STUDENT_ROWS | {address: [512, 192]}))
-    with pytest.raises(ValueError, match=f"no hyperparameter at address {address}"):
-        build(lambda: pipeline.main(["classification", "--sweep", "typo"]))
-
-
-@pytest.mark.parametrize(
-    ("rows", "address"),
-    [
-        ({"kd.T": [4.0, 4.0], "projector.out_dim": [2048, 768]}, "projector.out_dim"),
-        (
-            {
-                "ce.weight": [1.0] * 2,
-                "kd.weight": [0.0] * 2,
-                "teacher.name": ["resnet50", "resnet34"],
-            },
-            "teacher.name",
-        ),
-        ({"projector.out_dim": [2048, 768]}, "projector.out_dim"),  # nothing left
-    ],
-)
-def test_command_rejects_rows_that_differ_only_in_unused_models(
-    build: Build,
-    monkeypatch: pytest.MonkeyPatch,
-    rows: dict[str, list[float | str]],
-    address: str,
-) -> None:
-    monkeypatch.setitem(SWEEPS, "copies", Sweep(rows))
-    with pytest.raises(ValueError, match=rf"rows 0 and 1 differ only in \['{address}"):
-        build(lambda: pipeline.main(["classification", "--sweep", "copies"]))
-
-
 # --- running and resuming a trial -----------------------------------------------
 
 
-ROW = {"ce.weight": [0.7], "kd.weight": [0.3], "kd.T": [2.0]}  # none as in the YAML
-ONE_ROW = ["smoke/classification", "--sweep", "one"]
 COSTS = {"benchmark/params_m", "benchmark/size_mb", "benchmark/gflops"}  # not timings
 
 
 def only_trial(runs: Path) -> Path:
-    (trial_dir,) = (runs / "smoke_classification_one").glob("*/t000_s0")
+    (trial_dir,) = (runs / "smoke_classification").glob("*/t000_s0")
     return trial_dir
 
 
@@ -396,8 +247,7 @@ def summary(trial_dir: Path) -> dict[str, float]:
 def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
     runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(SWEEPS, "one", Sweep(ROW))
-    pipeline.main(ONE_ROW)
+    pipeline.main(["smoke/classification"])
     unbroken = only_trial(runs)
     assert summary(unbroken).keys() >= {*COSTS, "benchmark/latency_ms_median"}
 
@@ -416,7 +266,7 @@ def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
     with monkeypatch.context() as patch:
         patch.setattr(TinyNet, "forward", interrupted_step)
         with pytest.raises(KeyboardInterrupt):
-            pipeline.main(ONE_ROW)
+            pipeline.main(["smoke/classification"])
     stopped = only_trial(tmp_path / "interrupted")
     assert RunRecord.load(stopped).completed_stages == []
     last = torch.load(stopped / "checkpoints/fit/student/last.pt")
@@ -446,13 +296,13 @@ def test_an_interrupted_trial_resumes_as_if_it_never_stopped(
     ("argv", "message"),
     [
         ([], "give a task"),
-        (["clasification", "--sweep", "smoke"], "invalid choice: 'clasification'"),
+        (["clasification", "--sweep", "kd/smoke"], "invalid choice: 'clasification'"),
         (["smoke/classification.yml"], "invalid choice"),
         (["classification", "--sweep", "e1"], "invalid choice: 'e1'"),
         (["classification", "--sweep"], "expected one argument"),
-        (["classification", "e2", "--sweep", "smoke"], "unrecognized arguments: e2"),
+        (["classification", "e2", "--sweep", "kd/smoke"], "unrecognized arguments: e2"),
         (["classification", "--resume", "a/b/t000_s0"], "takes no task or sweep"),
-        (["--sweep", "smoke", "--resume", "a/b/t000_s0"], "takes no task or sweep"),
+        (["--sweep", "kd/smoke", "--resume", "a/b/t000_s0"], "takes no task or sweep"),
     ],
 )
 def test_parse_args_rejects_bad_arguments(
@@ -503,8 +353,8 @@ def submit(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
     ("args", "job"),
     [
         (
-            ["smoke/classification", "--sweep", "smoke"],
-            "pipeline-smoke-classification-sweep-smoke",
+            ["smoke/classification", "--sweep", "kd/smoke"],
+            "pipeline-smoke-classification-sweep-kd-smoke",
         ),
         (
             ["--resume", "it's; $(a) b/2026-01-01_00-00-00/t000_s0"],

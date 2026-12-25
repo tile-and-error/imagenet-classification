@@ -1,7 +1,7 @@
 #!/bin/bash
 # Queues one job on the cluster, through kudu. The arguments go to run.py.
-#     bash experiments/pipeline/submit.sh smoke/classification --sweep smoke
-#     bash experiments/pipeline/submit.sh classification --sweep e1_logit_kd
+#     bash experiments/pipeline/submit.sh smoke/classification --sweep kd/smoke
+#     bash experiments/pipeline/submit.sh classification --sweep kd/e1_logit_kd
 #     bash experiments/pipeline/submit.sh --resume <name>/<time>/t<row>_s<seed>
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -20,7 +20,7 @@ trial=${checked#valid } # empty unless resuming
 repo=imagenet-classification
 runs=imagenet-classification-runs
 
-# e.g. pipeline-smoke-classification-sweep-smoke; also names the logs, so no slashes
+# e.g. pipeline-smoke-classification-sweep-kd-smoke; also names the logs, so no slashes
 name=$(tr -cs 'A-Za-z0-9_\n' '-' <<<"pipeline $*")
 args=$(printf ' %q' "$@") # quoted for the shell on kudu
 

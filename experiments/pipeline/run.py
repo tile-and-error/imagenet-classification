@@ -1,8 +1,8 @@
 """Runs the pipeline on one task, from the repository root.
 
-    python -m experiments.pipeline.run classification --sweep e1_logit_kd
+    python -m experiments.pipeline.run classification --sweep kd/e1_logit_kd
     python -m experiments.pipeline.run classification  # the YAML as written
-    python -m experiments.pipeline.run smoke/classification --sweep smoke
+    python -m experiments.pipeline.run smoke/classification --sweep kd/smoke
     python -m experiments.pipeline.run --resume <name>/<time>/t<row>_s<seed>
 
 Each trial writes to runs/<name>[_<sweep>]/<time>/t<row>_s<seed>/. --resume carries on
@@ -12,10 +12,11 @@ not record the data, so keep `make_data` and the split's files in data/ as they 
 
 from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
+from importlib import import_module
 from itertools import combinations
 from pathlib import Path
 
-from experiments.pipeline.sweeps import SWEEPS, Sweep
+from experiments.pipeline.sweep import Sweep
 from experiments.utils.data.images import ImageData
 from experiments.utils.data.splits import make_split
 from experiments.utils.runner import load_config, resume_trial, run_config
@@ -29,6 +30,18 @@ TASKS = {
     for path in sorted(_HERE.rglob("*"))
     if path.suffix in {".yml", ".yaml"}
 }
+
+
+def find_sweeps() -> dict[str, Sweep]:
+    """Each Sweep in experiments/<folder>/sweeps.py, as <folder>/<its variable name>."""
+    return {
+        f"{path.parent.name}/{name}": value
+        for path in sorted(_HERE.parent.glob("*/sweeps.py"))
+        for name, value in vars(
+            import_module(f"experiments.{path.parent.name}.sweeps")
+        ).items()
+        if isinstance(value, Sweep)
+    }
 
 
 def for_sweep(config: ExperimentConfig, name: str, sweep: Sweep) -> ExperimentConfig:
@@ -141,7 +154,9 @@ def parse_args(argv: Sequence[str] | None = None) -> Namespace:
     """Exits on bad arguments. submit.sh also calls this before it queues a job."""
     parser = ArgumentParser(description="Run the pipeline on one task.")
     parser.add_argument("task", nargs="?", choices=TASKS, help="a YAML file here")
-    parser.add_argument("--sweep", choices=SWEEPS, help="default: the YAML as written")
+    parser.add_argument(
+        "--sweep", choices=find_sweeps(), help="default: the YAML as written"
+    )
     parser.add_argument(
         "--resume",
         type=Path,
@@ -168,8 +183,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     config = load_config(TASKS[args.task])
     rows = None
     if args.sweep is not None:
-        sweep = SWEEPS[args.sweep]
-        config, rows = for_sweep(config, args.sweep, sweep), sweep.rows
+        sweep = find_sweeps()[args.sweep]
+        name = args.sweep.rpartition("/")[2]
+        config, rows = for_sweep(config, name, sweep), sweep.rows
     check_mse_teacher(config, rows)
     kept = drop_unused(config, rows)
     if rows is not None:  # drop the sweep's settings for the models just dropped
