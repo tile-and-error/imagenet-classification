@@ -2,7 +2,7 @@ import logging
 import math
 import statistics
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from typing import Protocol
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 @contextmanager
-def _mha_fast_path_off() -> Iterator[None]:
+def _mha_fast_path_off() -> Generator[None]:
     """nn.MultiheadAttention's fused kernel hides its FLOPs, and only some models
     can use it (e.g. an even number of heads), so it would skew comparisons."""
     was_enabled = torch.backends.mha.get_fastpath_enabled()

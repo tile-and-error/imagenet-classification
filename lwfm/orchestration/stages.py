@@ -1,6 +1,6 @@
 import shutil
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -59,7 +59,7 @@ def checkpoint_dir(fit: str) -> Path:
 
 
 @contextmanager
-def loaded_weights(ctx: RunContext, weights: str) -> Iterator[None]:
+def loaded_weights(ctx: RunContext, weights: str) -> Generator[None]:
     """Gives the graph `<fit>.best` or `<fit>.last` for the length of a `with` block.
     Its own weights then return, so a later fit starts where it would have anyway.
 

@@ -1,5 +1,4 @@
 import copy
-from collections.abc import Iterator
 
 import pytest
 import torch
@@ -14,13 +13,14 @@ DEVICES = ["cpu", *(name for name, available in AVAILABLE.items() if available)]
 
 
 @pytest.fixture
-def int8_engine() -> Iterator[None]:
+def int8_engine(request: pytest.FixtureRequest) -> None:
     before = torch.backends.quantized.engine
     supported = torch.backends.quantized.supported_engines
     torch.backends.quantized.engine = "x86" if "x86" in supported else "qnnpack"
-    yield
     if before != "none":  # the default on some machines, but can't be set back
-        torch.backends.quantized.engine = before
+        request.addfinalizer(
+            lambda: setattr(torch.backends.quantized, "engine", before)
+        )
 
 
 def test_inference_cost_of_a_linear_layer() -> None:

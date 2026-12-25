@@ -11,7 +11,7 @@ DINOv2's code is on torch.hub too, so HubDinoV2 stands in for it, and its own co
 output sizes are not checked here."""
 
 import itertools
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
@@ -122,8 +122,12 @@ def random_vit(*, weights: WeightsEnum) -> nn.Module:
 
 
 @pytest.fixture(scope="module")
-def build(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Build]:
+def build(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Build:
     """Builds the pipeline's own YAML with some values replaced, as run.py does."""
+    patch = pytest.MonkeyPatch()  # the monkeypatch fixture is per test, not per module
+    request.addfinalizer(patch.undo)
     launched: list[Experiment] = []
     folder, count = tmp_path_factory.mktemp("runs"), itertools.count()
     data = RandomImages()
@@ -138,16 +142,15 @@ def build(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Build]:
         (trial,) = launched.pop()
         return trial
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(teachers, "pick_device", lambda: torch.device("cpu"))
-        patch.setattr(teachers, "resnet50", random_resnet(resnet50))
-        patch.setattr(teachers, "resnet34", random_resnet(resnet34))
-        patch.setattr(teachers, "vit_b_16", random_vit)
-        patch.setattr(torch.hub, "load", lambda repo, model: HubDinoV2())
-        for name, load in list(TEACHERS.items()):
-            patch.setitem(TEACHERS, name, cache(lambda load=load: Remembered(load())))
-        patch.setattr(Experiment, "run", lambda trials: launched.append(trials))
-        yield one_trial
+    patch.setattr(teachers, "pick_device", lambda: torch.device("cpu"))
+    patch.setattr(teachers, "resnet50", random_resnet(resnet50))
+    patch.setattr(teachers, "resnet34", random_resnet(resnet34))
+    patch.setattr(teachers, "vit_b_16", random_vit)
+    patch.setattr(torch.hub, "load", lambda repo, model: HubDinoV2())
+    for name, load in list(TEACHERS.items()):
+        patch.setitem(TEACHERS, name, cache(lambda load=load: Remembered(load())))
+    patch.setattr(Experiment, "run", lambda trials: launched.append(trials))
+    return one_trial
 
 
 def settings(student: str, teacher: str, loss: str) -> Settings:
